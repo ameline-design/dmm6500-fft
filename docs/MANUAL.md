@@ -89,11 +89,12 @@ The display uses **two decimal places at 1,024–4,096 samples, three at 8,192, 
 or above, it displays no decimals.
 
 **IMD joins the line when a second tone is present**, between THD and S/N. It sits beside THD and
-does not replace it. With a 19 kHz and a 20 kHz tone at −6 dBV, read over 16 kHz to 23 kHz at
-32,768 samples with Kaiser β=18 (a capture from a DMM6500, 18 kHz and 21 kHz products at −69 dBV):
+does not replace it. With a 19.0 kHz and a 19.2 kHz tone at −6 dBV, read over 15 kHz to 24 kHz at
+32,768 samples with the Hann window on the 1 V range (the screen is under
+[Two-tone distortion (IMD)](#two-tone-distortion-imd) below):
 
 ```
-THD: ---    IMD: 0.0721%    S/N: 77.9 dB    Noise Floor: -120.3 dBV
+THD: ---    IMD: 0.0658%    S/N: 78.9 dB    Noise Floor: -122.3 dBV
 ```
 
 **IMD** is `100 × √(summed product power / summed tone power)`: the root-sum-square of the
@@ -115,10 +116,10 @@ a harmonic that high has to be weak (no more than 2/h of the fundamental) to be 
 which is what keeps a 20 kHz tone from being the 20th harmonic of a 19 kHz tone at 50 kS/s.
 
 **The span is the measurement bandwidth.** Only products inside the plotted span count. The pair
-above over 16–23 kHz counts the 18 kHz and 21 kHz third-order lines. Widen the span to 10 Hz to
-24 kHz and the 1 kHz difference tone joins them; the sum products at 39, 58 and 59 kHz are past
-the top, and at 50 kS/s a sampled spectrum folds them back onto 11, 8 and 9 kHz, which are not
-theirs. `IMD: ---` means a second tone is present and no product falls inside the span.
+above over 15–24 kHz counts the 18.8 kHz and 19.4 kHz third-order lines. A product past the top of
+the span is not counted, even when it folds back into the span at some other frequency; the next
+section reads one pair over three spans. `IMD: ---` means a second tone is present and no product
+falls inside the span.
 
 **THD can read `---` beside an IMD figure.** THD is the harmonics of the louder tone, and for a
 19 kHz tone the second is at 38 kHz, outside a 24 kHz span. Widen the span past the harmonics if
@@ -192,6 +193,63 @@ button the app cannot refuse, and the pair that is not selected is an open input
 the front with the switch on REAR reads as a *dead signal* rather than as a wrong setting, which on
 the trace alone is indistinguishable from a broken transform. The setting refreshes on the
 periodic display update; there is no need to open Options to check it.
+
+## Two-tone distortion (IMD)
+
+With two tones in the span the distortion line gains **IMD**, between THD and S/N. THD is what one
+tone makes of itself, at its own harmonics. IMD is what two tones make of each other, at
+frequencies that belong to neither. A single tone shows no IMD, and with two, THD stays on the line
+beside it.
+
+![Two tones at 19.0 and 19.2 kHz, each 351.5 mVrms and −6.1 dBV, read over 15 to 24 kHz at 32,768 samples with the Hann window on the 1 V range. The distortion line reads THD: ---, IMD: 0.0658%, S/N: 78.9 dB, Noise Floor: −122.3 dBV. The peak table lists the two tones, the third-order products at 18.8 and 19.4 kHz at 228.3 and 233.9 µVrms, and the fifth-order lines at 18.6 and 19.6 kHz at 75.0 and 77.1 µVrms.](manual-imd.png)
+
+**Reading the screen.** IMD is the root-sum-square of the products over the root-sum-square of the
+two tones. Here the products are the lines at 18.8 and 19.4 kHz, which are 2f1 − f2 and 2f2 − f1.
+The peak table gives all four figures, so the readout can be checked by hand:
+
+```
+√(228.3² + 233.9²) µV / √(351.51² + 351.47²) mV  =  326.8 µV / 497.1 mV  =  0.0658%  (−63.6 dB)
+```
+
+THD is `---` because the second harmonics, at 38.0 and 38.4 kHz, are past the top of the span.
+
+**What is counted.** The second- and third-order products `f2−f1`, `f1+f2`, `2f1−f2`, `2f2−f1`,
+`2f1+f2` and `f1+2f2`, each only if its own frequency is inside the plotted span. Harmonics of
+either tone are not counted, since they belong to THD, and neither is anything of fifth order or
+higher: the 18.6 and 19.6 kHz lines above are inside the span, and counting them would read
+0.0692%. The tones need not be equal; the second must be within 30 dB of the first. How the
+second tone is chosen, and what limits the lowest IMD the readout can show, is under
+[The spectrum screen](#the-spectrum-screen).
+
+**The span decides which products are counted.** One pair, 10.0 and 10.2 kHz at 352.4 mVrms each,
+on the 1 V range at 32,768 samples with the Hann window, read over three spans, each at 50 kS/s.
+The rows are separate captures, and the lines move by a few percent from one frame to the next:
+
+| Span | Products inside it | IMD |
+|---|---|---|
+| 5–15 kHz | 9.8 and 10.4 kHz | 0.0329% |
+| 5–25 kHz | 9.8, 10.4 and 20.2 kHz | 0.0340% |
+| 10 Hz–25 kHz | 0.2, 9.8, 10.4 and 20.2 kHz | 0.0400% |
+
+![The pair at 10.0 and 10.2 kHz read over 5 to 25 kHz. The distortion line reads THD: 0.0108%, IMD: 0.0340%, S/N: 75.8 dB, Noise Floor: −122.8 dBV. Beside the two tones at 352.43 mVrms, the peak table lists lines at 19.6 and 19.8 kHz at 183.2 and 167.5 µVrms and the third-order products at 10.4 and 9.8 kHz at 121.4 and 116.2 µVrms. The trace shows a cluster of lines around 20 kHz.](manual-imd-span.png)
+
+THD is on the line in that screen because the second harmonic of the 10.0 kHz tone, at 20.0 kHz, is
+now inside the span.
+
+**Lines on the screen that IMD leaves out.** The two strongest lines after the tones, at 19.6 and
+19.8 kHz, are not counted. They are where the sum products at 30.4 and 30.2 kHz land when they fold
+back about the 25 kHz Nyquist frequency of 50 kS/s. Their own frequencies are past the span, so IMD
+leaves them out; counting them would read about 0.060%. A stop above 25 kHz selects 100 kS/s and
+puts them at their own frequencies, and once the span reaches them they are counted. See
+[Aliasing](#aliasing-a-peak-can-be-real-and-still-be-at-the-wrong-frequency).
+
+**Round test frequencies can make a reading wander.** At 50 kS/s the third harmonic of a 10.000 kHz
+tone, at 30.000 kHz, folds onto its second, at 20.000 kHz. Two lines in one bin add at whatever
+phase they have, and when the generator and the DMM do not share a clock that phase drifts, so a
+THD or IMD built on that line moves from frame to frame. Seven readings of a 10.000 kHz tone at
+670.84 mVrms and a 10.250 kHz tone 13.5 dB below it, both steady to 0.04%, gave 0.037% to 0.052%
+THD and 0.016% to 0.031% IMD. Detune the tone by a few hertz and the two lines part by five times
+that.
 
 ## Dragging and zooming the trace
 
