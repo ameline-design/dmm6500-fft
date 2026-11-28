@@ -153,11 +153,18 @@ typedef struct {
 #define DSPN_PX_BYTES       (DSPN_PX_WORDS * 4U)
 
 /*
- * Result ABI: double amplitude/frequency pairs, then ten double scalars with validity flags.
+ * Result ABI: double amplitude/frequency pairs, then fourteen double scalars with validity flags.
  * Peak-bin integers and element-width offsets/amplitudes at the tail are native scratch only.
+ *
+ * The scalars are appended to, never reordered, so the offsets nl.results() already reads do
+ * not move: 0 peaks, 1 thd, 2 thd valid, 3 snr, 4 snr valid, 5 noise, 6 noise valid, 7 f0 in
+ * hertz, 8 amp0, 9 bins -- and the two-tone figures, which are zero unless a second tone stands
+ * in the window: 10 imd as a fraction, 11 its state, 12 the second tone in hertz, 13 amp2.
+ * State 0 is no second tone (the display shows nothing), 1 a second tone with no product inside
+ * the window (dashes) and 2 a figure.
  */
 #define DSPN_RES_PEAKS    16
-#define DSPN_RES_SCALARS  10
+#define DSPN_RES_SCALARS  14
 #define DSPN_RES_DOUBLES  (2 * DSPN_RES_PEAKS + DSPN_RES_SCALARS)
 #define DSPN_RES_BYTES    ((uint32_t)DSPN_RES_DOUBLES * 8U \
                            + (uint32_t)DSPN_RES_PEAKS * 4U \
@@ -744,6 +751,13 @@ int dsp_native_run(void *L)
             /* Fundamental frequency assumes no decimation, as used by the instrument app. */
             res[s + 7] = td.f0_hz;
             res[s + 8] = td.amp0;
+            /* The state carries what the figure cannot: 0.0 is a perfect pair and no pair alike. */
+            if (td.tone2 != 0) {
+                res[s + 10] = (td.nprod > 0) ? td.imd : 0.0;
+                res[s + 11] = (td.nprod > 0) ? 2.0 : 1.0;
+                res[s + 12] = td.f2_hz;
+                res[s + 13] = td.amp2;
+            }
         }
         res[s + 9] = (double)nbins;
     }

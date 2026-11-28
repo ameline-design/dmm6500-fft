@@ -28,6 +28,39 @@ local nl = fftsa.nl
 assert(type(nl.reattach) == 'function')
 assert(type(nl.stash) == 'function')
 
+-- ---- the compiled image fits the chunk it is installed in -------------------------------------
+--
+-- nl.init lays the image, then the trampoline, then the params block into ONE code-buffer chunk
+-- of nl.CHUNK_BYTES, and refuses an install whose sum is larger. Build 9.59's two-tone code grew
+-- the image from 31,504 to 34,288 bytes, past that, and the first launch after a power cycle
+-- stopped on "the image, trampoline and params need 34676 bytes of a 32768-byte chunk" with
+-- nothing compiled running. Every other gate was green because none of them did this sum, and
+-- nothing but a real install does it for you.
+--
+-- This is the sum, taken the way nl.init takes it, over the module the package carries. The first
+-- element of a code buffer is 32-byte aligned (the 34,676 the instrument reported is exactly
+-- align32(align8(34316)) + 120 + 220), so the trampoline starts at align32 of the image span.
+do
+  local fh = io.open('tsp/native_code.tsp', 'r')
+  local gen = ''
+  if fh ~= nil then
+    gen = fh:read('*a')
+    fh:close()
+  end
+  local _, _, glen = string.find(gen, 'fftsa%.nl%._DSP_CODE_B64_LEN = (%d+)')
+  local _, _, gbss = string.find(gen, 'fftsa%.nl%._DSP_RELOC_BSS_HI = (%d+)')
+  local function up(v, a) return math.floor((v + a - 1) / a) * a end
+  local img = tonumber(glen) or 0
+  local bss = tonumber(gbss) or 0
+  local span_img = up(bss, 8)
+  if span_img < up(img, 8) then span_img = up(img, 8) end
+  local span = up(span_img, 32) + up(string.len(nl._TRAMP), 8) + nl.PARAM_WORDS * 4
+  check('the compiled image, trampoline and params fit the code chunk',
+        img > 0 and bss >= img and span <= nl.CHUNK_BYTES,
+        string.format('image %d + bss %d -> %d of %d bytes, %d spare', img, bss - img, span,
+                      nl.CHUNK_BYTES, nl.CHUNK_BYTES - span))
+end
+
 -- The install, as it would stand after a successful init: two live buffers, the
 -- trampoline's own bytes in the heap where it was placed, and the params address in the
 -- image's slot.
@@ -198,6 +231,80 @@ ok = nl.reattach(2048)
 check('refuses, and leaves ready clear, when the re-plan fails',
       ok == false and nl.ready == false and replans == 1,
       string.format('ok=%s ready=%s', tostring(ok), tostring(nl.ready)))
+
+print('\nnl.reattach names an image older than the package')
+
+-- The DMM keeps the FIRST image a power-on session installs and never takes a second, so a
+-- package built after that runs its own Lua on older code. The copy out of the stash puts the
+-- older image's constants over the package's own -- which is right, because the decoder must
+-- read what the image wrote -- and it also erases the only record of what the package carried.
+-- Build 9.59 added a two-tone block to the results; on an instrument that had not been power
+-- cycled since 9.58 nothing showed, and nothing said why. So reattach reads the package's image
+-- before the copy, and says when it is not the one in memory.
+local keep_img, keep_res = nl._DSP_CODE_B64, nl.RES_DOUBLES
+local function image_case(stash_image, stash_res, pkg_image, pkg_res, mutate)
+  reset_heap()
+  NLSTASH = fresh_stash()
+  NLSTASH._DSP_CODE_B64, NLSTASH.RES_DOUBLES = stash_image, stash_res
+  if mutate then mutate(NLSTASH) end
+  nl._DSP_CODE_B64, nl.RES_DOUBLES = pkg_image, pkg_res
+  nl.image_stale, nl.image_pkg_res = nil, nil
+  nl.ready = false
+  arm_reinit(true)
+  return nl.reattach(2048, 1, 0, 1, 1)
+end
+
+ok = image_case('IMAGE-A', 46, 'IMAGE-A', 46)
+check('the same image is not stale, and its constants are the package\'s own',
+      ok == true and nl.image_stale == false and nl.RES_DOUBLES == 46,
+      string.format('ok=%s stale=%s res=%s', tostring(ok), tostring(nl.image_stale),
+                    tostring(nl.RES_DOUBLES)))
+
+ok = image_case('IMAGE-A', 42, 'IMAGE-B', 46)
+check('an older image still reattaches, so the app keeps running compiled',
+      ok == true and nl.ready == true and replans == 1,
+      string.format('ok=%s ready=%s replans=%s', tostring(ok), tostring(nl.ready),
+                    tostring(replans)))
+check('and is named stale, with the size of the block it writes and the size the package wants',
+      nl.image_stale == true and nl.image_pkg_res == 46,
+      string.format('stale=%s pkg_res=%s', tostring(nl.image_stale), tostring(nl.image_pkg_res)))
+check('the decoder keeps the resident image\'s block size, not the package\'s',
+      nl.RES_DOUBLES == 42 and nl._DSP_CODE_B64 == 'IMAGE-A',
+      string.format('res=%s image=%s', tostring(nl.RES_DOUBLES), tostring(nl._DSP_CODE_B64)))
+
+ok = image_case(nil, 42, 'IMAGE-B', 46)
+check('a stash that cannot show which image it holds counts as older',
+      ok == true and nl.image_stale == true,
+      string.format('ok=%s stale=%s', tostring(ok), tostring(nl.image_stale)))
+
+ok = image_case(nil, nil, nil, nil)
+check('two modules that carry no image string do not claim a difference',
+      ok == true and nl.image_stale == false,
+      string.format('ok=%s stale=%s', tostring(ok), tostring(nl.image_stale)))
+
+ok = image_case('IMAGE-A', 42, 'IMAGE-B', 46, function(s) s.code_buf = dead_buffer() end)
+check('a refused reattach says nothing about the image',
+      ok == false and nl.image_stale == nil and nl.image_pkg_res == nil,
+      string.format('ok=%s stale=%s', tostring(ok), tostring(nl.image_stale)))
+
+-- A second relaunch in the same boot must still find the first image older. The first one
+-- re-stashes the live table, whose image is by then the resident one, so the comparison on the
+-- second launch is against the resident image again and not against the package that ran first.
+ok = image_case('IMAGE-A', 42, 'IMAGE-B', 46)
+nl.stash()
+nl._DSP_CODE_B64, nl.RES_DOUBLES = 'IMAGE-B', 46
+nl.image_stale, nl.image_pkg_res = nil, nil
+reset_heap()
+arm_reinit(true)
+ok = nl.reattach(2048, 1, 0, 1, 1)
+check('a relaunch after a relaunch finds the same older image, not a newer one',
+      ok == true and nl.image_stale == true and nl.RES_DOUBLES == 42
+      and nl._DSP_CODE_B64 == 'IMAGE-A',
+      string.format('ok=%s stale=%s res=%s', tostring(ok), tostring(nl.image_stale),
+                    tostring(nl.RES_DOUBLES)))
+
+nl._DSP_CODE_B64, nl.RES_DOUBLES = keep_img, keep_res
+nl.image_stale, nl.image_pkg_res = nil, nil
 
 print('\nnl.stash')
 
@@ -665,6 +772,19 @@ do
   localnode = nil
   check('the diagnostic carries the measured stride and element 0',
         string.find(dg, 'str=20 e0=134A470', 1, true) ~= nil, dg)
+  -- Which image is running, in the grab the user sends: the page is the whole channel.
+  local keep = { nl.image_stale, nl.image_pkg_res, nl.RES_DOUBLES }
+  nl.image_stale, nl.image_pkg_res, nl.RES_DOUBLES = true, 46, 42
+  localnode = { model = 'DMM7510', version = '1.7.16a' }
+  local old = fftsa.nl.diag()
+  nl.image_stale = false
+  local cur = fftsa.nl.diag()
+  localnode = nil
+  nl.image_stale, nl.image_pkg_res, nl.RES_DOUBLES = keep[1], keep[2], keep[3]
+  check('the diagnostic says when the image running is older than the package, and by how much',
+        string.find(old, ' img=OLD res=42/46 ', 1, true) ~= nil
+        and string.find(cur, ' img=current ', 1, true) ~= nil
+        and string.find(cur, 'OLD', 1, true) == nil, old)
 end
 
 -- Readings 1 and 2 equal and the rest distinct: the discovery loop never runs, so only the
@@ -5192,6 +5312,84 @@ check('no wrapper code occupies -9', (function()
   end
   return true, 'the slot EZONE forwards into is free on the wrapper side'
 end)())
+
+-- THE RESULTS BLOCK'S TWO-TONE SCALARS, read by the real nl.results() out of a real big-endian
+-- block. They are appended after nbins so no offset it already reads moves; the figure is read
+-- only in state 2, because 0.0 would otherwise be a perfect pair and no pair alike; and a block
+-- from an image that predates them is shorter and has to read as no second tone, not as whatever
+-- follows it in memory.
+do
+  local nl = fftsa.nl
+  local ADDR = 6291456
+  local function be32(v)
+    return string.char(math.floor(v / 16777216), math.mod(math.floor(v / 65536), 256),
+                       math.mod(math.floor(v / 256), 256), math.mod(v, 256))
+  end
+  local function f64(x)
+    local hi, lo = nl._f64_words(x)
+    return be32(hi) .. be32(lo)
+  end
+  -- 16 peak slots of two doubles, then the scalars given.
+  local function build(peaks, scalars)
+    local out, i = {}, nil
+    for i = 1, 16 do
+      local p = peaks[i]
+      if p then out[2 * i - 1], out[2 * i] = f64(p[1]), f64(p[2])
+      else out[2 * i - 1], out[2 * i] = f64(0), f64(0) end
+    end
+    for i = 1, table.getn(scalars) do out[32 + i] = f64(scalars[i]) end
+    return table.concat(out)
+  end
+  local function decode(scalars)
+    local keep = { nl.res_addr, nl.RES_DOUBLES, nl.RES_PEAKS, nl._res }
+    nl.res_addr, nl.RES_PEAKS, nl.RES_DOUBLES = ADDR, 16, 32 + table.getn(scalars)
+    nl._res = nil
+    MEM[ADDR] = build({ {0.5, 19000}, {0.5, 20000} }, scalars)
+    local r = nl.results()
+    nl.res_addr, nl.RES_DOUBLES, nl.RES_PEAKS, nl._res = keep[1], keep[2], keep[3], keep[4]
+    return r
+  end
+  -- npk thd thd_ok snr snr_ok noise noise_ok f0_hz amp0 nbins | imd state f2_hz amp2
+  local function near(a, b) return a ~= nil and math.abs(a - b) <= 1e-12 * (1 + math.abs(b)) end
+
+  local two = decode({ 2, 0.001, 1, 80, 1, -120, 1, 19000, 0.5, 16384,
+                       0.00072, 2, 20000, 0.4999 })
+  check('a pair reads state 2, the figure, and the second tone in hertz',
+        two ~= nil and two.imd_state == 2 and near(two.imd, 0.00072)
+        and near(two.f2_hz, 20000) and near(two.amp2, 0.4999),
+        two and string.format('state=%s imd=%s f2=%s amp2=%s', tostring(two.imd_state),
+                              tostring(two.imd), tostring(two.f2_hz), tostring(two.amp2)))
+  check('and every figure that was there before is where it was',
+        two ~= nil and near(two.thd, 0.001) and near(two.snr, 80) and near(two.noise, -120)
+        and near(two.f0_hz, 19000) and near(two.amp0, 0.5) and near(two.nbins, 16384)
+        and two.npk == 2 and near(two.hz[1], 19000) and near(two.v[1], 0.5)
+        and near(two.hz[2], 20000),
+        two and string.format('thd=%s snr=%s noise=%s f0=%s nbins=%s npk=%s', tostring(two.thd),
+                              tostring(two.snr), tostring(two.noise), tostring(two.f0_hz),
+                              tostring(two.nbins), tostring(two.npk)))
+
+  local dashes = decode({ 2, 0.001, 1, 80, 1, -120, 1, 19000, 0.5, 16384, 0, 1, 20000, 0.5 })
+  check('a pair with no product in the span is state 1 and carries no figure',
+        dashes ~= nil and dashes.imd_state == 1 and dashes.imd == nil and near(dashes.f2_hz, 20000),
+        dashes and string.format('state=%s imd=%s', tostring(dashes.imd_state), tostring(dashes.imd)))
+
+  local none = decode({ 2, 0.001, 1, 80, 1, -120, 1, 19000, 0.5, 16384, 0.5, 0, 20000, 0.5 })
+  check('state 0 is no second tone, whatever else the block holds',
+        none ~= nil and none.imd_state == 0 and none.imd == nil and none.f2_hz == nil
+        and none.amp2 == nil,
+        none and string.format('state=%s imd=%s f2=%s', tostring(none.imd_state),
+                               tostring(none.imd), tostring(none.f2_hz)))
+
+  local odd = decode({ 2, 0.001, 1, 80, 1, -120, 1, 19000, 0.5, 16384, 0.5, 7, 20000, 0.5 })
+  check('a state that is neither 1 nor 2 is read as no second tone',
+        odd ~= nil and odd.imd_state == 0 and odd.imd == nil, odd and tostring(odd.imd_state))
+
+  local old = decode({ 2, 0.001, 1, 80, 1, -120, 1, 19000, 0.5, 16384 })
+  check('a block from an image without the figures reads as no second tone',
+        old ~= nil and old.imd_state == 0 and old.imd == nil and near(old.thd, 0.001)
+        and near(old.nbins, 16384),
+        old and string.format('state=%s thd=%s', tostring(old.imd_state), tostring(old.thd)))
+end
 
 print()
 print(string.format('%d passed, %d failed', pass, fail))

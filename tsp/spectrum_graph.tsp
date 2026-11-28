@@ -583,35 +583,64 @@ function fftsa.sg_store_xrange(flo_hz, fhi_hz)
   fftsa.sg_write_xunit()
 end
 
+-- A distortion percentage to the decimals the transform's length has earned. Shared by THD and
+-- IMD so the two never disagree about how many digits a record of a given size supports.
+function fftsa.sg_pct_text(label, v, n)
+  if v == nil then return label .. ": ---" end
+  -- Check NaN by self-comparison; ordered comparisons are unreliable for it on this firmware.
+  if v ~= v then return label .. ": ---" end
+  -- Suppress decimals above 100%.
+  if v >= 100 then return string.format("%s: %.0f%%", label, v) end
+  if n ~= nil and n >= fftsa.sg_thd_n4 then return string.format("%s: %.4f%%", label, v) end
+  if n ~= nil and n >= fftsa.sg_thd_n3 then return string.format("%s: %.3f%%", label, v) end
+  return string.format("%s: %.2f%%", label, v)
+end
+
 -- Unavailable measurements use dashes, not a numerical zero.
-function fftsa.sg_thd_text(thd, snr, ndb, n, over)
+--
+-- imd and imd_state are the two-tone figure, a percentage, and its state: 0 or nil is no second
+-- tone and the line is exactly what it always was; 1 is a second tone with no product inside the
+-- span, shown as dashes; 2 is a figure. IMD sits beside THD, not in place of it: with a pair in
+-- the span THD is still the 2nd..nth harmonics of the louder tone, and still dashes when none of
+-- them fits the span, which is the case that a 19 + 20 kHz pair read over 10 Hz to 24 kHz is.
+function fftsa.sg_thd_text(thd, snr, ndb, n, over, imd, imd_state)
   local t, s
+  local im = ""
   if over then
     t, s, ndb = "THD: ---", "S/N: ---", nil
   elseif thd == nil and snr == nil then
     t, s = "THD: NoSig", "S/N: NoSig"
   else
-    if thd == nil then t = "THD: ---"
-    -- Check NaN by self-comparison; ordered comparisons are unreliable for it on this firmware.
-    elseif thd ~= thd then t = "THD: ---"
-    -- Suppress decimals above 100% THD.
-    elseif thd >= 100 then t = string.format("THD: %.0f%%", thd)
-    elseif n ~= nil and n >= fftsa.sg_thd_n4 then t = string.format("THD: %.4f%%", thd)
-    elseif n ~= nil and n >= fftsa.sg_thd_n3 then t = string.format("THD: %.3f%%", thd)
-    else t = string.format("THD: %.2f%%", thd) end
+    t = fftsa.sg_pct_text("THD", thd, n)
     if snr == nil or snr ~= snr then s = "S/N: --- dB"
     else s = string.format("S/N: %.1f dB", snr) end
+    if imd_state == 1 then im = "    IMD: ---"
+    elseif imd_state == 2 then im = "    " .. fftsa.sg_pct_text("IMD", imd, n) end
   end
-  if ndb == nil or ndb ~= ndb then return t .. "    " .. s .. "    Noise Floor: --- dBV" end
-  return t .. "    " .. s .. string.format("    Noise Floor: %.1f dBV", ndb)
+  if ndb == nil or ndb ~= ndb then return t .. im .. "    " .. s .. "    Noise Floor: --- dBV" end
+  return t .. im .. "    " .. s .. string.format("    Noise Floor: %.1f dBV", ndb)
+end
+
+-- The DMM runs the compiled DSP it installed first this power-on session, whichever build that
+-- was, so a newer app can be drawing from an older image. This says so where the figure it is
+-- missing would have been, instead of leaving the line looking complete. Empty unless the frame
+-- came from the compiled path on an image that is not this package's.
+function fftsa.sg_stale_note()
+  local nl = fftsa.nl
+  if fftsa.nl_frame and nl ~= nil and nl.image_stale then
+    return "    Old DSP image: power-cycle DMM"
+  end
+  return ""
 end
 
 -- Update only on changed text, at peak-table cadence.
 function fftsa.sg_show_thd()
   if fftsa.sg_thd == nil then return false end
-  local thd, snr, ndb = fftsa.distortion()
+  local thd, snr, ndb, imd, imd_state = fftsa.distortion()
   if thd ~= nil then thd = thd * 100 end
-  local t = fftsa.sg_thd_text(thd, snr, ndb, fftsa.plan_n(), fftsa.overrange)
+  if imd ~= nil then imd = imd * 100 end
+  local t = fftsa.sg_thd_text(thd, snr, ndb, fftsa.plan_n(), fftsa.overrange, imd, imd_state)
+            .. fftsa.sg_stale_note()
   if t == fftsa.sg_thd_last then return false end
   fftsa.sg_thd_last = t
   display.settext(fftsa.sg_thd, t)

@@ -3,7 +3,7 @@
 fftsa = fftsa or {}
 
 -- Match the archive manifest so on-device reports identify the installed build.
-fftsa.VERSION = '9.58'
+fftsa.VERSION = '9.61'
 
 -- Prefer native DSP. Install the Lua DSP interface only when firmware provides none.
 fftsa.dsp_native = (dsp ~= nil and dsp.version ~= nil and dsp.version >= 1)
@@ -470,14 +470,19 @@ function fftsa.nl_results()
   return fftsa.nl_res
 end
 
+-- Returns thd, snr, noise, then the two-tone figure and its state: imd is a fraction and only
+-- a number in state 2, state 1 is a second tone with no product to measure, 0 is no second tone.
 function fftsa.distortion()
   if fftsa.nl_frame then
     local res = fftsa.nl_results()
-    if res == nil then return nil, nil, nil end
-    return res.thd, res.snr, res.noise
+    if res == nil then return nil, nil, nil, nil, 0 end
+    return res.thd, res.snr, res.noise, res.imd, res.imd_state
   end
-  if dsp.distortion == nil then return nil, nil, nil end
-  return dsp.distortion()
+  if dsp.distortion == nil then return nil, nil, nil, nil, 0 end
+  -- The interpreted reference has no second-tone figure, and its fourth result is the
+  -- fundamental's frequency, which is not one.
+  local thd, snr, ndb = dsp.distortion()
+  return thd, snr, ndb, nil, 0
 end
 
 -- THD formatting uses the size of the completed transform, not the pending selection.

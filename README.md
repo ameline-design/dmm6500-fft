@@ -49,6 +49,12 @@ responsive at every sample count.
   it however many bins the span holds.
 - **Finds six peaks** to sub-bin accuracy, correcting both the frequency and the scalloping loss.
   The peak table shows Vrms and graph-referenced dBV.
+- **Measures two-tone intermodulation.** When a second tone stands in the span, the distortion
+  line adds **IMD** beside THD: the second- and third-order products of the pair, inside the
+  span, against the pair. A 19 kHz + 20 kHz pair at −6 dBV, read over 16 to 23 kHz at 32,768
+  samples, shows `THD: ---    IMD: 0.0721%` -- THD dashes because the 2nd harmonic, at 38 kHz, is
+  past the span, and IMD is the 18 and 21 kHz products, −62.8 dB down. A single tone shows no
+  IMD, and the line is exactly what it was. `docs/MANUAL.md` has the definition and the limits.
 - **Offers four windows**, Kaiser with six betas, and reads peaks exactly for each.
 - **Settles every gesture.** The firmware's graph pans and zooms on touch and will not be told not to,
   so a brushed screen slides the trace off its axes. The dB axis always goes back — there is no

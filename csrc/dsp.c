@@ -17,6 +17,26 @@
 #define INV_DSP_DN  (1.0 / (double)DSP_DN)
 
 /*
+ * A function that runs once per plan and never per sample, compiled for size.
+ *
+ * The instrument image has to fit ONE 32,768-byte code chunk with the trampoline and the params
+ * block beside it (nl.CHUNK_BYTES in tsp/native_link.tsp), and -O2 inlines the plan layout walk's
+ * three helpers thirteen times over: dsp_layout_of is 4,208 bytes that way and about 1,070 with
+ * minsize plus 600 for the one copy of each helper. noinline so no caller's inline threshold copies
+ * them back in. Build 9.59 overran the chunk by 1,908 bytes and the first launch after a power
+ * cycle refused to install anything; tools/test_nl_reattach.lua now does that sum.
+ *
+ * Only for integer sizing code. Nothing marked may sit on a per-sample path, where the speed-tuned
+ * code is the point, or hold floating point, where size-tuned and speed-tuned code are free to fuse
+ * an expression differently and round differently.
+ */
+#if defined(__clang__)
+#define DSP_PLAN_TIME __attribute__((minsize, noinline))
+#else
+#define DSP_PLAN_TIME
+#endif
+
+/*
  * Use element-width math where available. The freestanding image uses the
  * firmware's double-precision entry points for transcendentals.
  */
@@ -611,8 +631,8 @@ static int dsp_method_built(const dsp_plan *p) {
 }
 
 /* Sizing and initialization share one layout walk and allocate only the chosen method's workspace. */
-static int dsp_layout_of(int n, const int decim, const int method, const size_t seg_bytes,
-                         dsp_layout *lay) {
+DSP_PLAN_TIME static int dsp_layout_of(int n, const int decim, const int method,
+                                       const size_t seg_bytes, dsp_layout *lay) {
     dsp_walk wk;
     size_t r = sizeof(dsp_real);
     int m, ntw, m1, m2, meth, rowmin, per_m, per_n, per_tw;
@@ -1987,6 +2007,183 @@ static int dsp_is_mains(const double fhz, const double p, const double binhz, co
     return 0;
 }
 
+/*
+ * Is the line at bin position p, with power ppow, a harmonic of the line at f, with power fpow?
+ *
+ * Inside the spectrum, up to DSP_THD_HMAX, that is position alone and the radius is the one
+ * dsp_thd_noise_vec searches a harmonic with, so a line it would count as distortion is never
+ * taken for a second tone.
+ *
+ * Past that the line also has to be weak enough to be one, up to DSP_IMD_HARM. Harmonics past
+ * Nyquist fold back -- nothing in front of the digitizer removes them -- so a square wave at
+ * 7 kHz sampled at 100 kS/s has a 15th harmonic at 105 kHz that lands at 5 kHz, 23 dB down and
+ * at no position a plain multiple gives; and a square wave's 21st harmonic is 26 dB down, past
+ * the twentieth the harmonic sum stops at but well inside what a second tone has to clear. But
+ * position cannot be the whole test out there. At 50 kS/s the 20th harmonic of 19 kHz lands on
+ * 20 kHz exactly, and a genuine 20 kHz tone is not a 20th harmonic: what tells them apart is
+ * that a harmonic that high is weak. See DSP_IMD_ALIAS_AMP.
+ *
+ * h*f is folded about the transform length, 2 * nbins bins, one harmonic at a time: adding f to
+ * the last harmonic's folded position is all it takes, so no floor and no division, and the
+ * freestanding image needs nothing it does not already have.
+ */
+static int dsp_is_harmonic_of(const double f, const double fpow, const double p,
+                              const double ppow, const int nbins) {
+    const double span = 2.0 * (double)nbins;
+    double r = 0.0;
+    int h;
+    for (h = 1; h <= DSP_IMD_HARM; h++) {
+        double a, d, bound;
+        r += f;
+        /* f is a position inside the spectrum, so one wrap is always enough. */
+        if (r >= span)
+            r -= span;
+        if (h < 2)
+            continue;
+        a = (r > (double)nbins) ? span - r : r;
+        d = a - p;
+        if (d < 0.0)
+            d = -d;
+        if (d > (double)DSP_THD_HALFW)
+            continue;
+        if (h <= DSP_THD_HMAX && (double)h * f <= (double)nbins)
+            return 1;
+        bound = DSP_IMD_ALIAS_AMP / (double)h;
+        if (ppow <= fpow * bound * bound)
+            return 1;
+    }
+    return 0;
+}
+
+/*
+ * A second tone, and the intermodulation it makes with the fundamental.
+ *
+ * Called only once the fundamental has cleared DSP_THD_MINRATIO over the noise, with the
+ * noise mean the caller just measured. Nothing here moves a harmonic or noise figure: the
+ * second tone is left to the noise clip exactly as it was before, which holds a pair of
+ * equal tones to the same floor and S/N a single one reads.
+ *
+ * The products are m*f1 + n*f2 for n >= 1, m != 0 and |m| + n <= DSP_IMD_ORDER, taken at their
+ * nominal frequencies. One that falls outside the window is not counted whatever aliased
+ * copy of it may be inside: the window is the measurement bandwidth, and past Nyquist a
+ * product and a genuine line are the same line. A product is read the way a harmonic is --
+ * the strongest bin within DSP_THD_HALFW of where it should be -- and skipped when that bin
+ * is inside the skirt of a line already counted, so a product that coincides with a tone,
+ * with another product or with the tone's own leakage is not counted twice.
+ */
+static void dsp_imd_measure(const dsp_vec *pwr, const int nbins, const int k0, const int k1,
+                            const double binhz, const int mains, const dsp_interp *ip,
+                            const int kf, const double fb, const double pf, const double vf,
+                            const double mean, const int skirt, dsp_thdn *DSP_RESTRICT out) {
+    int line[2 + DSP_IMD_MAXPROD];
+    double best, noise_min, d2 = 0.0, amp2, fb2, flo, fhi, isum = 0.0;
+    int k, kb = -1, nline, m, n, nprod = 0;
+
+    /* The strongest qualifying line wins, so the threshold is also the running maximum. */
+    best = pf * DSP_IMD_MINREL;
+    noise_min = mean * DSP_THD_MINRATIO;
+    if (noise_min > best)
+        best = noise_min;
+
+    for (k = k0; k <= k1; k++) {
+        const double v = (double)DSP_AT(pwr, k);
+        double l, r;
+        /* Strict > rejects a NaN bin, which >= would not on the firmware. */
+        if (!(v > best))
+            continue;
+        l = (k > 0) ? (double)DSP_AT(pwr, k - 1) : -1.0;
+        r = (k + 1 < nbins) ? (double)DSP_AT(pwr, k + 1) : -1.0;
+        if (!(v > l) || !(v >= r))
+            continue;
+        /* The fundamental's own main lobe is not another tone. */
+        if (k - kf <= skirt && kf - k <= skirt)
+            continue;
+        if (dsp_is_mains((double)k * binhz, v, binhz, mains))
+            continue;
+        if (dsp_is_harmonic_of(fb, pf, (double)k, v, nbins))
+            continue;
+        best = v;
+        kb = k;
+    }
+    if (kb < 0)
+        return;
+
+    amp2 = dsp_line_amp(ip, pwr, kb, nbins, best, &d2);
+    if (!(amp2 > 0.0))
+        return;
+    fb2 = (double)kb + d2;
+    /* The other half of the harmonic test: the fundamental may be the overtone of the second. */
+    if (dsp_is_harmonic_of(fb2, best, fb, pf, nbins))
+        return;
+
+    out->tone2 = 1;
+    out->f2 = fb2;
+    out->f2_hz = (binhz > 0.0) ? fb2 * binhz : 0.0;
+    out->amp2 = amp2;
+
+    line[0] = kf;
+    line[1] = kb;
+    nline = 2;
+    /* Ordered by frequency, so the set of products is the same whichever tone is louder. */
+    flo = (fb < fb2) ? fb : fb2;
+    fhi = (fb < fb2) ? fb2 : fb;
+    for (n = 1; n < DSP_IMD_ORDER; n++) {
+        for (m = n - DSP_IMD_ORDER; m <= DSP_IMD_ORDER - n; m++) {
+            double c, bp = -1.0;
+            int a, b, bk = -1, i, clash = 0;
+            if (m == 0)
+                continue;
+            c = (double)m * flo + (double)n * fhi;
+            if (c < 0.0)
+                c = -c;
+            /* All of the search interval inside the window, as a harmonic's has to be. */
+            if (!(c - (double)DSP_THD_HALFW >= (double)k0) ||
+                !(c + (double)DSP_THD_HALFW <= (double)k1))
+                continue;
+            a = dsp_ifloor(c - (double)DSP_THD_HALFW + 0.5);
+            b = dsp_ifloor(c + (double)DSP_THD_HALFW + 0.5);
+            if (a < k0)
+                a = k0;
+            if (b > k1)
+                b = k1;
+            for (k = a; k <= b; k++) {
+                const double v = (double)DSP_AT(pwr, k);
+                if (v > bp) {
+                    bp = v;
+                    bk = k;
+                }
+            }
+            if (bk < 0 || !(bp > 0.0))
+                continue;
+            for (i = 0; i < nline; i++) {
+                if (bk - line[i] <= skirt && line[i] - bk <= skirt) {
+                    clash = 1;
+                    break;
+                }
+            }
+            if (clash)
+                continue;
+            {
+                const double hv = dsp_line_amp(ip, pwr, bk, nbins, bp, NULL);
+                isum += hv * hv;
+            }
+            line[nline] = bk;
+            nline++;
+            nprod++;
+        }
+    }
+
+    if (nprod > 0) {
+        const double den = vf * vf + amp2 * amp2;
+        const double imd = (den > 0.0) ? DSP_SQRT(isum / den) : 0.0;
+        /* A figure that is not finite is no figure: leave the tones reported, the ratio off. */
+        if (dsp_finite(imd) && den > 0.0) {
+            out->imd = imd;
+            out->nprod = nprod;
+        }
+    }
+}
+
 int dsp_thd_noise_vec(const dsp_vec *pwr, const int nbins, int k0, int k1, int kdc,
                       const double binhz, const int mains, const dsp_interp *ip,
                       dsp_thdn *DSP_RESTRICT out) {
@@ -2116,6 +2313,7 @@ int dsp_thd_noise_vec(const dsp_vec *pwr, const int nbins, int k0, int k1, int k
             out->signal = 1;
             /* Scale sampled noise by the stride to estimate integrated power; mean-square halves cancel in the ratio. */
             out->snr_db = 10.0 * DSP_LOG10((vf * vf) / (sum * (double)stride));
+            dsp_imd_measure(pwr, nbins, k0, k1, binhz, mains, ip, kf, fb, pf, vf, mean, skirt, out);
         }
     }
     if (out->signal != 0) {
@@ -2129,6 +2327,16 @@ int dsp_thd_noise_vec(const dsp_vec *pwr, const int nbins, int k0, int k1, int k
         out->snr_db = 0.0;
         out->signal = 0;
         out->nharm = 0;
+    }
+    /* A second tone and its products are only ever reported with a signal, and finite. */
+    if (out->signal == 0 || !dsp_finite(out->f2) || !dsp_finite(out->f2_hz) ||
+        !dsp_finite(out->amp2) || !dsp_finite(out->imd)) {
+        out->f2 = 0.0;
+        out->f2_hz = 0.0;
+        out->amp2 = 0.0;
+        out->imd = 0.0;
+        out->tone2 = 0;
+        out->nprod = 0;
     }
 
     if (!dsp_finite(out->f0) || !dsp_finite(out->f0_hz) || !dsp_finite(out->amp0)) {

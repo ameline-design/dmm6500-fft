@@ -9,6 +9,11 @@ screens and graph buffers. Selecting a different measurement or digitize functio
 front-panel **FUNCTION** key also exits the analyser and leaves that function selected. From the
 live spectrum, the physical **EXIT** key exits the analyser too.
 
+**Power-cycle the DMM after installing a build that changes the compiled DSP.** The DSP is loaded
+once per power-on and every launch after that reuses the copy, so a newer app runs on the older
+one until the instrument is switched off and on. The app says so on the distortion line; see
+"Old DSP image" below. A build that changes only the screens needs no power cycle.
+
 ## The spectrum screen
 
 ![DMM6500 spectrum screen showing a 6.000 kHz tone at 708.06 mVrms and 0.0 dBV. THD is 0.01%, S/N is 70.8 dB, and the noise floor is -100.4 dBV. The fast-path F indicator is on, and padlock and Options buttons sit to the right of the peak table.](manual-spectrum-current.png)
@@ -82,6 +87,60 @@ if it excludes the harmonics of interest.
 The display uses **two decimal places at 1,024–4,096 samples, three at 8,192, and four at both
 16,384 and 32,768**. These are display precision, not an accuracy specification. At 100% THD
 or above, it displays no decimals.
+
+**IMD joins the line when a second tone is present**, between THD and S/N. It sits beside THD and
+does not replace it. With a 19 kHz and a 20 kHz tone at −6 dBV, read over 16 kHz to 23 kHz at
+32,768 samples with Kaiser β=18 (a capture from a DMM6500, 18 kHz and 21 kHz products at −69 dBV):
+
+```
+THD: ---    IMD: 0.0721%    S/N: 77.9 dB    Noise Floor: -120.3 dBV
+```
+
+**IMD** is `100 × √(summed product power / summed tone power)`: the root-sum-square of the
+second- and third-order intermodulation products over the root-sum-square of the two tones. For
+tones at f1 and f2 the products are `f2−f1`, `f1+f2`, `2f1−f2`, `2f2−f1`, `2f1+f2` and `f1+2f2`.
+Each is read the way a harmonic is, with the sub-bin estimator, in the strongest bin within two
+bins of where it belongs. Harmonics of either tone are not intermodulation and are never counted.
+For two equal tones and one product at each third-order frequency, IMD is the product level over
+the tone level: −80 dBc reads 0.01%, and `20 log10(IMD / 100)` gives the figure in dB. The digits
+follow the sample count exactly as THD's do.
+
+**The second tone is the strongest other line that is a genuine tone.** It must be a local peak
+outside the fundamental's main lobe, within 30 dB of it and 45 dB over the noise, and not mains
+pickup. It must also be neither a harmonic of the fundamental nor have the fundamental as one, so
+two tones in a whole-number ratio, which are one tone and its overtone, read as THD alone. That
+admits the 1:1 pairs of CCIF and ITU-R twin-tone tests and the 4:1 of SMPTE and DIN. Harmonics
+that have aliased back from past Nyquist are recognised, so a square wave does not read as a pair;
+a harmonic that high has to be weak (no more than 2/h of the fundamental) to be taken for one,
+which is what keeps a 20 kHz tone from being the 20th harmonic of a 19 kHz tone at 50 kS/s.
+
+**The span is the measurement bandwidth.** Only products inside the plotted span count. The pair
+above over 16–23 kHz counts the 18 kHz and 21 kHz third-order lines. Widen the span to 10 Hz to
+24 kHz and the 1 kHz difference tone joins them; the sum products at 39, 58 and 59 kHz are past
+the top, and at 50 kS/s a sampled spectrum folds them back onto 11, 8 and 9 kHz, which are not
+theirs. `IMD: ---` means a second tone is present and no product falls inside the span.
+
+**THD can read `---` beside an IMD figure.** THD is the harmonics of the louder tone, and for a
+19 kHz tone the second is at 38 kHz, outside a 24 kHz span. Widen the span past the harmonics if
+THD matters; the line still shows IMD either way.
+
+**Old DSP image: power-cycle DMM.** IMD comes from the compiled DSP that build 9.59 introduced, and
+the DMM loads that once per power-on. An instrument that ran an earlier build and has not been
+switched off since runs the new screens on the old DSP: THD, S/N, the noise floor and the peak
+table are right, and IMD is never computed, with nothing else to show it. The line therefore ends
+with `Old DSP image: power-cycle DMM`, and the last About pages read `img=OLD res=42/46` (the
+result-block size of the copy in memory, then of the one this build carries). Switch the DMM off and
+on and start the app again: the note goes and a pair shows its IMD.
+
+**The window sets the lowest IMD the readout can tell from nothing.** A tone's leakage lands on the
+products beside it, so a clean pair reads a floor of its own. A synthetic 19 + 20 kHz pair at
+50 kS/s with a 5 µV noise floor reads, at 2,048, 8,192 and 32,768 samples: Hann −108, −128 and
+−132 dB; Blackman-Harris −114, −124 and −132 dB; Kaiser β=18 −121, −127 and −131 dB. **Kaiser β=4
+and β=6 are poor choices for IMD**: on a perfect pair at 2,048 samples they read −59 dB and −73 dB.
+The spacing of the tones matters as much as the record length, in bins. For the same clean pair,
+Hann reads −63 dB at 10 bins apart, −85 dB at 20, −105 dB at 40 and −124 dB at 80;
+Blackman-Harris reads −94 dB at 10 bins and −120 dB at 20; Kaiser β=18 stays at the arithmetic
+floor from 8 bins. A reading near these figures is the window, not the signal.
 
 **S/N** compares the fundamental with **integrated** noise across the plotted span, excluding the
 signal and its harmonics. At the same bandwidth, doubling the sample count ideally lowers
@@ -505,6 +564,7 @@ quarter bin below the lowest reported bin is dropped.
 |---|---|
 | Trace pinned at the bottom | Range too high, or no signal. |
 | Peak flat-topped at +20 dBV | Over range. |
+| `Old DSP image: power-cycle DMM` at the end of the THD line | The compiled DSP the DMM loaded earlier this power-on is older than this build's, so what the newer one adds (IMD, from build 9.59) is missing. Switch the DMM off and on, then start the app. |
 | Peaks update but the trace is missing | Reapply the span or sample count. If the trace does not return, capture the About pages. |
 | Trace frozen, peaks static | A capture is returning short. The app holds the last good frame rather than show a false spectrum. |
 | No `F` at the start of the bottom line after a few frames | The trace may still be using the append path, which draws the same spectrum more slowly. If it persists at default settings, photograph all **About** pages. See [The `F` at the start of the bottom line](#the-f-at-the-start-of-the-bottom-line). |

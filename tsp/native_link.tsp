@@ -675,6 +675,10 @@ function fftsa.nl.diag()
   o = o .. ' why=' .. tostring(nl.why)
   o = o .. ' | ready=' .. tostring(nl.ready) .. ' entry=' .. tostring(nl.entry)
   o = o .. ' rc=' .. tostring(nl.last_rc) .. ' spent=' .. tostring(nl.boot_spent)
+  -- Which image is running: OLD is an earlier build's, kept from this power-on session, with its
+  -- result block size and the size this package's image has.
+  o = o .. ' img=' .. (nl.image_stale and ('OLD res=' .. tostring(nl.RES_DOUBLES) .. '/'
+                                           .. tostring(nl.image_pkg_res)) or 'current')
   if nl.db_fails ~= nil then o = o .. ' dbfail=' .. tostring(nl.db_fails) end
   o = o .. ' | backstop=' .. hx(nl.BACKSTOP_LO or 0) .. '..' .. hx(nl.BACKSTOP_HI or 0)
   o = o .. ' anchor=' .. hx(nl.heap_anchor() or 0) .. ' ' .. nl.windows_str()
@@ -4351,6 +4355,7 @@ function fftsa.nl.init(barrier_buf, want_n, kind, beta, decim, method, want_nseg
                   .. 'install is gone or no longer validates')
   end
   nl.boot_spent = false
+  nl.image_stale = false
 
   nl.ready = false
   -- Size the arena for the maximum requested FFT, not just the first frame.
@@ -4755,8 +4760,17 @@ function fftsa.nl.reattach(want_n, kind, beta, decim, method)
     trace('reattach.params', hx(slot or 0))
     return false
   end
+  -- The copy puts the earlier install's constants over this package's, so the image this
+  -- package carries is read before it. The DMM keeps the FIRST image a power-on session
+  -- installed and never takes a second, so a package built after that runs its own Lua on older
+  -- code. Neither half is wrong; whatever the older image lacks (build 9.59's two-tone block is
+  -- what made this visible) is never produced, and only a power cycle cures it. A stash with no
+  -- image string cannot be shown to match, so it counts as older.
+  local pkg_image, pkg_res = nl._DSP_CODE_B64, nl.RES_DOUBLES
   local k, v
   for k, v in pairs(s) do nl[k] = v end
+  nl.image_stale   = (pkg_image ~= s._DSP_CODE_B64)
+  nl.image_pkg_res = pkg_res
   nl.ready = false
   if not nl.reinit(want_n or s.n, kind, beta, decim, method) then
     trace('reattach.replan', tostring(nl.last_rc))
@@ -4965,6 +4979,20 @@ function fftsa.nl.results()
   r.f0_hz = f64_unpack(s, sc + 56)
   r.amp0  = f64_unpack(s, sc + 64)
   r.nbins = f64_unpack(s, sc + 72)
+  -- The two-tone figures are appended after nbins, so nothing above moves. State 0 is no second
+  -- tone, 1 a second tone with no product inside the window, 2 a figure; the figure is only
+  -- ever read in state 2, because 0.0 would otherwise be a perfect pair and no pair alike. A
+  -- block built before they existed is shorter and reads as no second tone.
+  r.imd, r.imd_state, r.f2_hz, r.amp2 = nil, 0, nil, nil
+  if nl.RES_DOUBLES >= 2 * np + 14 then
+    local st = f64_unpack(s, sc + 88)
+    if st == 1 or st == 2 then
+      r.imd_state = st
+      r.f2_hz = f64_unpack(s, sc + 96)
+      r.amp2  = f64_unpack(s, sc + 104)
+      if st == 2 then r.imd = f64_unpack(s, sc + 80) end
+    end
+  end
   return r
 end
 

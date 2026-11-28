@@ -3711,6 +3711,494 @@ TEST(ThdNoise, OutIsZeroedOnEveryRefusal) {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Two-tone intermodulation.
+//
+// The expected figure is arithmetic, not a second implementation: a signal is built from two
+// tones and products of KNOWN amplitude, so the right answer is the root of the summed squares
+// of the products inside the window over the root of the summed squares of the two tones.
+// ---------------------------------------------------------------------------------------------
+
+struct ToneLine {
+    double bin;   // position in bins, fractional
+    double amp;   // peak amplitude
+    double phase;
+};
+
+std::vector<double> SynthLines(int n, const std::vector<ToneLine> &lines, double noise_rms = 0.0) {
+    std::vector<double> x((size_t)n, 0.0);
+    uint32_t s = 20240611u;
+    for (int i = 0; i < n; i++) {
+        double v = 0.0;
+        for (const ToneLine &l : lines)
+            v += l.amp * std::sin(2.0 * M_PI * l.bin * i / n + l.phase);
+        if (noise_rms > 0.0) {
+            double g = 0.0;
+            for (int q = 0; q < 12; q++) {
+                s = s * 1664525u + 1013904223u;
+                g += (double)(s >> 8) / 16777216.0;
+            }
+            v += (g - 6.0) * noise_rms;
+        }
+        x[(size_t)i] = v;
+    }
+    return x;
+}
+
+// A window whose leakage at a hundred bins is far below the products these tests plant. Kaiser
+// beta 4, 6 and 9 are not: their sidelobes are 30, 44 and 66 dB down and decay slowly, so on a
+// clean pair they read a floor of their own (documented in docs/MANUAL.md), and an accuracy
+// bound on them would measure the window.
+bool LowLeakage(const WinCfg &c) {
+    return c.kind != DSP_WINDOW_KAISER || c.beta >= 12.0;
+}
+
+double ExpectedImd(const std::vector<double> &prod_amps, double a1, double a2) {
+    double s = 0.0;
+    for (double a : prod_amps)
+        s += a * a;
+    return std::sqrt(s) / std::sqrt(a1 * a1 + a2 * a2);
+}
+
+// A measured spectrum of `lines` through plan `p`, read over bins 1..k1.
+dsp_thdn MeasureImd(Plan &p, const std::vector<ToneLine> &lines, int k1, int k0 = 1,
+                    double noise_rms = 0.0, double binhz = 0.0, int mains = DSP_THD_MAINS_BOTH) {
+    dsp_thdn r{};
+    std::vector<double> x = SynthLines(p->n, lines, noise_rms);
+    EXPECT_EQ(p->m, RunSpectrum(p, x));
+    EXPECT_EQ(DSP_OK, dsp_thd_noise(p->pwr, p->m, k0, k1, p->kdc, binhz, mains, &p->ip, &r));
+    return r;
+}
+
+// Two tones in bins f1 < f2 and the six second- and third-order products their sum and
+// difference make, with amplitudes chosen so that every product is a sixth of the whole: losing
+// or doubling one moves the figure by far more than the bound.
+struct Pair {
+    double f1 = 400.37, f2 = 520.81, a1 = 0.45, a2 = 0.45;
+    // |m*f1 + n*f2| for (m,n) = (-1,1) (1,1) (-2,1) (2,1) (-1,2) (1,2)
+    double pf[6], pa[6] = {3.0e-4, 2.5e-4, 3.5e-4, 2.0e-4, 2.8e-4, 3.2e-4};
+    Pair() {
+        pf[0] = f2 - f1;
+        pf[1] = f1 + f2;
+        pf[2] = std::fabs(f2 - 2.0 * f1);
+        pf[3] = f2 + 2.0 * f1;
+        pf[4] = 2.0 * f2 - f1;
+        pf[5] = f1 + 2.0 * f2;
+    }
+    std::vector<ToneLine> lines() const {
+        std::vector<ToneLine> v = {{f1, a1, 0.3}, {f2, a2, 1.1}};
+        for (int i = 0; i < 6; i++)
+            v.push_back({pf[i], pa[i], 0.4 + 0.9 * i});
+        return v;
+    }
+};
+
+TEST(Imd, APairGivesTheAnalyticFigureOnEveryWindow) {
+    const Pair pr;
+    std::vector<double> all(pr.pa, pr.pa + 6);
+    const double want = ExpectedImd(all, pr.a1, pr.a2);
+    for (const WinCfg &c : ShippedWindows()) {
+        Plan p(8192, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        const dsp_thdn r = MeasureImd(p, pr.lines(), 3000, 1, 4e-6);
+        ASSERT_NE(0, r.signal) << c.label();
+        ASSERT_NE(0, r.tone2) << c.label() << ": the second tone was not found";
+        EXPECT_EQ(6, r.nprod) << c.label();
+        // Equal tones: either may be the fundamental, so the second is whichever the other is.
+        EXPECT_TRUE(std::fabs(r.f2 - pr.f1) < 0.05 || std::fabs(r.f2 - pr.f2) < 0.05)
+            << c.label() << " second tone at bin " << r.f2;
+        EXPECT_NEAR(pr.f2 - pr.f1, std::fabs(r.f2 - r.f0), 0.05) << c.label();
+        EXPECT_NEAR(pr.a2, r.amp2, 2e-3) << c.label();
+        if (LowLeakage(c))
+            EXPECT_NEAR(want, r.imd, 0.03 * want)
+                << c.label() << " imd=" << r.imd << " wanted " << want;
+    }
+}
+
+TEST(Imd, OnlyTheProductsInsideTheWindowAreCounted) {
+    const Pair pr;
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_BLACKMAN_HARRIS, 0.0},
+                            WinCfg{DSP_WINDOW_KAISER, 15.0}}) {
+        Plan p(8192, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        // Up to bin 700: 120.4 (f2-f1), 279.9 (2f1-f2) and 641.3 (2f2-f1) are in; the rest are out.
+        {
+            const dsp_thdn r = MeasureImd(p, pr.lines(), 700, 1, 4e-6);
+            ASSERT_NE(0, r.tone2) << c.label();
+            EXPECT_EQ(3, r.nprod) << c.label();
+            EXPECT_NEAR(ExpectedImd({pr.pa[0], pr.pa[2], pr.pa[4]}, pr.a1, pr.a2), r.imd,
+                        0.03 * ExpectedImd({pr.pa[0], pr.pa[2], pr.pa[4]}, pr.a1, pr.a2))
+                << c.label();
+        }
+        // A window that starts above the difference tone loses that one too.
+        {
+            const dsp_thdn r = MeasureImd(p, pr.lines(), 700, 200, 4e-6);
+            ASSERT_NE(0, r.tone2) << c.label();
+            EXPECT_EQ(2, r.nprod) << c.label();
+        }
+        // An edge that falls INSIDE a product's search interval, not clear of it. A product at
+        // 120.4 whose interval is 118..122 is half in a window that starts at 121, and what is
+        // in is the skirt of a line that is out. Counting it would put a leakage bin in the sum.
+        {
+            const dsp_thdn lo = MeasureImd(p, pr.lines(), 700, 121, 4e-6);
+            ASSERT_NE(0, lo.tone2) << c.label();
+            EXPECT_EQ(2, lo.nprod) << c.label() << " counted a product that straddles the low edge";
+            const dsp_thdn hi = MeasureImd(p, pr.lines(), 642, 1, 4e-6);
+            ASSERT_NE(0, hi.tone2) << c.label();
+            EXPECT_EQ(2, hi.nprod) << c.label() << " counted a product that straddles the high edge";
+        }
+        // The two tones in the window and no product anywhere near: a second tone with nothing
+        // to measure, which the display shows as dashes, and not as 0.0000%.
+        {
+            const dsp_thdn r = MeasureImd(p, pr.lines(), 560, 380, 4e-6);
+            ASSERT_NE(0, r.tone2) << c.label();
+            EXPECT_EQ(0, r.nprod) << c.label();
+            EXPECT_EQ(0.0, r.imd) << c.label();
+        }
+    }
+}
+
+TEST(Imd, WhicheverToneIsLouderTheFigureIsTheSame) {
+    Pair a;
+    a.a1 = 0.45;
+    a.a2 = 0.15;
+    Pair b = a;
+    b.a1 = 0.15;
+    b.a2 = 0.45;
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_KAISER, 18.0}}) {
+        Plan p(8192, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        const dsp_thdn ra = MeasureImd(p, a.lines(), 3000, 1, 4e-6);
+        const dsp_thdn rb = MeasureImd(p, b.lines(), 3000, 1, 4e-6);
+        ASSERT_NE(0, ra.tone2) << c.label();
+        ASSERT_NE(0, rb.tone2) << c.label();
+        // The fundamental is the louder one and the second tone the other.
+        EXPECT_NEAR(a.f1, ra.f0, 0.05) << c.label();
+        EXPECT_NEAR(a.f2, ra.f2, 0.05) << c.label();
+        EXPECT_NEAR(b.f2, rb.f0, 0.05) << c.label();
+        EXPECT_NEAR(b.f1, rb.f2, 0.05) << c.label();
+        EXPECT_EQ(6, ra.nprod) << c.label();
+        EXPECT_EQ(6, rb.nprod) << c.label();
+        std::vector<double> all(a.pa, a.pa + 6);
+        EXPECT_NEAR(ExpectedImd(all, 0.45, 0.15), ra.imd, 0.03 * ra.imd) << c.label();
+        EXPECT_NEAR(ExpectedImd(all, 0.45, 0.15), rb.imd, 0.03 * rb.imd) << c.label();
+    }
+}
+
+TEST(Imd, ASingleToneNeverReadsAsTwo) {
+    // Every window, a spread of positions between bins, and distortion from none to heavy. The
+    // first sidelobe of Hann is 31.5 dB down and Kaiser 4's is 30.0: both are kept out by
+    // position, and this is what would show it if they were not.
+    for (const WinCfg &c : ShippedWindows()) {
+        Plan p(4096, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        for (double off : {0.0, 0.17, 0.5, 0.83}) {
+            const double f0 = 300.0 + off;
+            const std::vector<std::vector<ToneLine>> cases = {
+                {{f0, 0.5, 0.3}},
+                {{f0, 0.5, 0.3}, {2 * f0, 0.005, 1.0}, {3 * f0, 0.0028, 2.0}, {4 * f0, 0.0016, 0.5},
+                 {5 * f0, 0.0009, 0.9}},
+                // 2nd harmonic 20 dB down, 3rd 26 dB down: a badly overdriven source.
+                {{f0, 0.5, 0.3}, {2 * f0, 0.05, 0.4}, {3 * f0, 0.025, 1.3}},
+            };
+            for (size_t i = 0; i < cases.size(); i++) {
+                const dsp_thdn r = MeasureImd(p, cases[i], p->m - 1, 1, 3e-6);
+                EXPECT_NE(0, r.signal) << c.label() << " case " << i << " off " << off;
+                EXPECT_EQ(0, r.tone2) << c.label() << " case " << i << " off " << off
+                                      << " read a second tone at " << r.f2 << " amp " << r.amp2;
+                EXPECT_EQ(0, r.nprod) << c.label();
+                EXPECT_EQ(0.0, r.imd) << c.label();
+            }
+        }
+    }
+}
+
+// A square wave is the test that earns the alias bound. Its harmonics fall as 1/h and carry on
+// past Nyquist, folding back to positions no plain multiple of the fundamental gives; the 21st
+// is 26 dB down, past the 20th the harmonic sum stops at, and inside the 30 dB a second tone
+// has to clear.
+TEST(Imd, TheAliasedHarmonicsOfAWaveformAreNotASecondTone) {
+    const int n = 8192;
+    const struct {
+        const char *shape;
+        int step;       // 2 = odd harmonics only
+        double decay;   // amplitude of harmonic h is gain / h^decay
+        int hmax;
+    } shapes[] = {{"square", 2, 1.0, 99}, {"sawtooth", 1, 1.0, 64}, {"triangle", 2, 2.0, 51}};
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_BLACKMAN_HARRIS, 0.0},
+                            WinCfg{DSP_WINDOW_KAISER, 12.0}}) {
+        Plan p(n, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        // Fundamentals chosen so that the folded harmonics land everywhere: some commensurate
+        // with the sample rate, most not.
+        for (double f0 : {123.4, 337.7, 703.3, 1000.3, 1411.9, 1999.6}) {
+            for (const auto &sh : shapes) {
+                std::vector<ToneLine> lines;
+                for (int h = 1; h <= sh.hmax; h += sh.step)
+                    lines.push_back({f0 * h, 0.5 * 1.27 / std::pow((double)h, sh.decay), 0.7 * h});
+                const dsp_thdn r = MeasureImd(p, lines, p->m - 1, 1, 3e-6);
+                EXPECT_EQ(0, r.tone2) << c.label() << " " << sh.shape << " f0 " << f0
+                                      << " read a second tone at bin " << r.f2 << " amp "
+                                      << r.amp2;
+            }
+        }
+    }
+}
+
+// The case the alias bound exists to keep working. At 50 kS/s the 20th harmonic of a 19 kHz tone
+// is 380 kHz, which folds to exactly 20 kHz: the other tone of a CCIF pair. Position alone
+// would discard it. A genuine tone is as strong as the first; a 20th harmonic is not.
+TEST(Imd, ASecondToneOnAnAliasedHarmonicPositionIsStillATone) {
+    const int n = 8192;
+    const double fs = 50000.0;
+    const double b19 = 19000.0 / fs * n, b20 = 20000.0 / fs * n;
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_KAISER, 18.0}}) {
+        Plan p(n, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        {
+            const dsp_thdn r = MeasureImd(p, {{b19, 0.5, 0.3}, {b20, 0.5, 1.1}}, p->m - 1, 1, 3e-6);
+            EXPECT_NE(0, r.tone2) << c.label() << ": the 20 kHz tone was taken for a 20th harmonic";
+            EXPECT_TRUE(std::fabs(r.f2 - b19) < 0.1 || std::fabs(r.f2 - b20) < 0.1)
+                << c.label() << " second tone at bin " << r.f2;
+            EXPECT_NEAR(b20 - b19, std::fabs(r.f2 - r.f0), 0.1) << c.label();
+        }
+        // The same line 26 dB down is exactly what a distorted 19 kHz tone's 20th harmonic would
+        // be allowed to be, and reads as one.
+        {
+            const dsp_thdn r = MeasureImd(p, {{b19, 0.5, 0.3}, {b20, 0.025, 1.1}}, p->m - 1, 1, 3e-6);
+            EXPECT_EQ(0, r.tone2) << c.label();
+        }
+    }
+}
+
+TEST(Imd, TonesInAWholeNumberRatioAreOneToneAndItsOvertone) {
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_KAISER, 15.0}}) {
+        Plan p(8192, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        const double f = 400.37;
+        for (double ratio : {2.0, 3.0, 5.0}) {
+            // Either way round: the overtone as loud as the fundamental, or the other way.
+            for (double a2 : {0.45, 0.2}) {
+                const dsp_thdn r = MeasureImd(p, {{f, 0.45, 0.3}, {f * ratio, a2, 1.1}}, p->m - 1, 1, 3e-6);
+                EXPECT_EQ(0, r.tone2) << c.label() << " ratio " << ratio << " a2 " << a2;
+            }
+            // And with the louder one on top: a strong 3rd harmonic over a weak fundamental.
+            const dsp_thdn r = MeasureImd(p, {{f, 0.1, 0.3}, {f * ratio, 0.45, 1.1}}, p->m - 1, 1, 3e-6);
+            EXPECT_EQ(0, r.tone2) << c.label() << " ratio " << ratio << " reversed";
+        }
+        // A ratio of three halves is not a harmonic relation, and is a pair.
+        const dsp_thdn r = MeasureImd(p, {{f, 0.45, 0.3}, {f * 1.5, 0.45, 1.1}}, p->m - 1, 1, 3e-6);
+        EXPECT_NE(0, r.tone2) << c.label();
+    }
+}
+
+// With more than two lines the second tone is the strongest of the others, not the first one
+// met: the quieter line is below the pair's lower bound in frequency, so a search that stops at
+// the first line over the threshold would take it.
+TEST(Imd, TheStrongestOtherLineIsTheSecondTone) {
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_KAISER, 15.0}}) {
+        Plan p(8192, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        const dsp_thdn r = MeasureImd(
+            p, {{400.37, 0.45, 0.3}, {300.61, 0.05, 0.9}, {612.81, 0.2, 1.1}, {811.3, 0.04, 0.2}},
+            p->m - 1, 1, 3e-6);
+        ASSERT_NE(0, r.tone2) << c.label();
+        EXPECT_NEAR(400.37, r.f0, 0.05) << c.label();
+        EXPECT_NEAR(612.81, r.f2, 0.05) << c.label() << ": the second tone is not the strongest other line";
+        EXPECT_NEAR(0.2, r.amp2, 2e-3) << c.label();
+    }
+}
+
+// A weak second line is a spur, not a stimulus: the pair has to be within 30 dB, and 45 dB over
+// the noise.
+TEST(Imd, ASpurIsNotASecondTone) {
+    Plan p(8192, DSP_WINDOW_KAISER, 15.0);
+    ASSERT_EQ(DSP_OK, p.rc());
+    for (double ratio : {0.5, 0.25, 0.1, 0.04}) {
+        const dsp_thdn r = MeasureImd(p, {{400.37, 0.45, 0.3}, {612.81, 0.45 * ratio, 1.1}}, p->m - 1, 1, 3e-6);
+        EXPECT_NE(0, r.tone2) << "ratio " << ratio << " is within 30 dB and is a tone";
+    }
+    for (double ratio : {0.02, 0.01, 0.001}) {
+        const dsp_thdn r = MeasureImd(p, {{400.37, 0.45, 0.3}, {612.81, 0.45 * ratio, 1.1}}, p->m - 1, 1, 3e-6);
+        EXPECT_EQ(0, r.tone2) << "ratio " << ratio << " is a spur";
+    }
+    // Within 30 dB of the fundamental and not 45 dB over the noise: a pair buried in noise.
+    const dsp_thdn r = MeasureImd(p, {{400.37, 0.45, 0.3}, {612.81, 0.02, 1.1}}, p->m - 1, 1, 2e-2);
+    EXPECT_EQ(0, r.tone2) << "a line in the noise is not a tone";
+}
+
+// The direct-spectrum cases: lines at whole bins, no window, no interpolation, so every figure
+// is the plain root of a bin power and the logic is visible without a transform in the way.
+TEST(Imd, ADirectSpectrumGivesTheExpectedFigure) {
+    std::vector<dsp_real> pwr(1024, (dsp_real)1e-14);
+    pwr[100] = (dsp_real)1.0;
+    pwr[130] = (dsp_real)0.25;
+    pwr[30] = (dsp_real)(1e-3 * 1e-3);
+    pwr[70] = (dsp_real)(2e-3 * 2e-3);
+    pwr[160] = (dsp_real)(2e-3 * 2e-3);
+    pwr[230] = (dsp_real)(1e-3 * 1e-3);
+    pwr[330] = (dsp_real)(1.5e-3 * 1.5e-3);
+    pwr[360] = (dsp_real)(0.5e-3 * 0.5e-3);
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    ASSERT_NE(0, r.tone2);
+    EXPECT_EQ(6, r.nprod);
+    EXPECT_NEAR(130.0, r.f2, 1e-9);
+    EXPECT_NEAR(0.5, r.amp2, 1e-6);
+    EXPECT_NEAR(100.0, r.f0, 1e-9);
+    const double want = ExpectedImd({1e-3, 2e-3, 2e-3, 1e-3, 1.5e-3, 0.5e-3}, 1.0, 0.5);
+    EXPECT_NEAR(want, r.imd, 1e-5 * want);
+    // With a bin width the second tone has a frequency too.
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 2.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_NEAR(260.0, r.f2_hz, 1e-9);
+}
+
+TEST(Imd, AProductOnAnotherProductIsCountedOnce) {
+    // f1 = 100, f2 = 150: f2-f1 and 2f1-f2 are both 50, and 2f2-f1 is 200, the second harmonic.
+    std::vector<dsp_real> pwr(1024, (dsp_real)1e-14);
+    pwr[100] = (dsp_real)1.0;
+    pwr[150] = (dsp_real)1.0;
+    pwr[50] = (dsp_real)(1e-3 * 1e-3);
+    pwr[250] = (dsp_real)(1e-3 * 1e-3);
+    pwr[200] = (dsp_real)(1e-3 * 1e-3);
+    pwr[350] = (dsp_real)(1e-3 * 1e-3);
+    pwr[400] = (dsp_real)(1e-3 * 1e-3);
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    ASSERT_NE(0, r.tone2);
+    EXPECT_EQ(5, r.nprod) << "the line at 50 is two products and one line";
+    EXPECT_NEAR(std::sqrt(5.0) * 1e-3 / std::sqrt(2.0), r.imd, 1e-6);
+}
+
+TEST(Imd, AProductInsideATonesSkirtIsNotCounted) {
+    // Tones at 100 and 203: just over a ratio of two, which the harmonic radius lets through as a
+    // pair. f2-f1 is then 103, three bins from f1, inside its skirt, where a line cannot be told
+    // from the tone's own leakage. Planting a loud one there must not move the figure.
+    std::vector<dsp_real> pwr(1024, (dsp_real)1e-14);
+    pwr[100] = (dsp_real)1.0;
+    pwr[203] = (dsp_real)1.0;
+    pwr[303] = (dsp_real)(1e-3 * 1e-3);   // f1+f2; 2f2-f1 is 306, three bins on, and is the same line
+    dsp_thdn clean{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &clean));
+    ASSERT_NE(0, clean.tone2);
+    pwr[103] = (dsp_real)(1e-2 * 1e-2);
+    dsp_thdn loud{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &loud));
+    ASSERT_NE(0, loud.tone2);
+    EXPECT_EQ(clean.nprod, loud.nprod) << "a line inside the tone's skirt was counted";
+    EXPECT_EQ(clean.imd, loud.imd);
+    EXPECT_NEAR(1e-3 / std::sqrt(2.0), loud.imd, 1e-3 * loud.imd)
+        << "the one line that is a product, and the floor of the bins that are not";
+}
+
+TEST(Imd, MainsPickupIsNotASecondToneUnlessAskedToBe) {
+    // binhz 10: bin 6 is 60 Hz. A line at -27 dBV is hum, below the level the rule ignores.
+    std::vector<dsp_real> pwr(512, (dsp_real)1e-12);
+    pwr[300] = (dsp_real)1.0;
+    pwr[6] = (dsp_real)0.002;
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 512, 1, 500, 0, 10.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_NE(0, r.signal);
+    EXPECT_EQ(0, r.tone2) << "60 Hz hum was taken for a second tone";
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 512, 1, 500, 0, 10.0, 0, nullptr, &r));
+    EXPECT_NE(0, r.tone2) << "with the hum rule off the line is a line";
+    EXPECT_NEAR(6.0, r.f2, 1e-9);
+}
+
+TEST(Imd, NothingIsReportedWithoutASignal) {
+    std::vector<dsp_real> pwr(512, (dsp_real)1e-10);
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 512, 1, 500, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_EQ(0, r.signal);
+    EXPECT_EQ(0, r.tone2);
+    EXPECT_EQ(0, r.nprod);
+    EXPECT_EQ(0.0, r.imd);
+    EXPECT_EQ(0.0, r.f2);
+    EXPECT_EQ(0.0, r.amp2);
+    // A pair under the 45 dB signal bar reads as no signal and so no second tone either.
+    std::vector<dsp_real> quiet(512, (dsp_real)1e-6);
+    quiet[100] = (dsp_real)1e-3;
+    quiet[130] = (dsp_real)1e-3;
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(quiet.data(), 512, 1, 500, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_EQ(0, r.signal);
+    EXPECT_EQ(0, r.tone2);
+}
+
+TEST(Imd, HostileBinsDoNotReachTheFigures) {
+    const double bad[] = {QuietNaN(), SignallingNaN(), kInf, -kInf, NegativeZero(), 1e30};
+    for (double v : bad) {
+        for (int at : {29, 30, 31, 69, 70, 71, 100, 101, 129, 131, 160, 161, 230}) {
+            std::vector<dsp_real> pwr(1024, (dsp_real)1e-10);
+            pwr[100] = (dsp_real)1.0;
+            pwr[130] = (dsp_real)0.25;
+            pwr[30] = (dsp_real)1e-6;
+            pwr[70] = (dsp_real)4e-6;
+            pwr[160] = (dsp_real)4e-6;
+            pwr[(size_t)at] = (dsp_real)v;
+            dsp_thdn r{};
+            ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r))
+                << "v=" << v << " at=" << at;
+            EXPECT_TRUE(std::isfinite(r.imd)) << "v=" << v << " at=" << at;
+            EXPECT_TRUE(std::isfinite(r.f2)) << "v=" << v << " at=" << at;
+            EXPECT_TRUE(std::isfinite(r.f2_hz)) << "v=" << v << " at=" << at;
+            EXPECT_TRUE(std::isfinite(r.amp2)) << "v=" << v << " at=" << at;
+            EXPECT_GE(r.nprod, 0);
+            EXPECT_LE(r.nprod, DSP_IMD_MAXPROD);
+        }
+    }
+    // Everything at the largest the format holds: no sum may overflow into the figure.
+    std::vector<dsp_real> pwr(1024, (dsp_real)1e-30);
+    const dsp_real huge = std::numeric_limits<dsp_real>::max();
+    for (int k : {100, 130, 30, 70, 160, 230})
+        pwr[(size_t)k] = huge;
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_TRUE(std::isfinite(r.imd));
+    EXPECT_TRUE(std::isfinite(r.amp2));
+    EXPECT_TRUE(std::isfinite(r.f2));
+}
+
+// The second tone is found and measured without being allowed to move a figure that already
+// existed: the harmonic distortion, the noise floor and the S/N read what they read for the
+// fundamental alone.
+TEST(Imd, ASecondToneLeavesTheHarmonicAndNoiseFiguresAlone) {
+    std::vector<dsp_real> one(1024, (dsp_real)1e-10);
+    one[100] = (dsp_real)1.0;
+    one[200] = (dsp_real)0.0004;
+    one[300] = (dsp_real)0.0001;
+    dsp_thdn a{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(one.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &a));
+    ASSERT_EQ(0, a.tone2);
+    std::vector<dsp_real> two = one;
+    two[137] = (dsp_real)0.36;    // a second tone, 4.4 dB down
+    two[37] = (dsp_real)2e-6;     // and a product of it
+    dsp_thdn b{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(two.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &b));
+    ASSERT_NE(0, b.tone2);
+    EXPECT_EQ(a.thd, b.thd);
+    EXPECT_EQ(a.nharm, b.nharm);
+    EXPECT_EQ(a.f0, b.f0);
+    EXPECT_EQ(a.amp0, b.amp0);
+    EXPECT_NEAR(a.noise_db, b.noise_db, 0.01);
+    EXPECT_NEAR(a.snr_db, b.snr_db, 0.05);
+}
+
+TEST(Imd, ARefusalClearsTheSecondToneToo) {
+    std::vector<dsp_real> pwr(512, (dsp_real)1e-10);
+    pwr[100] = (dsp_real)1.0;
+    pwr[130] = (dsp_real)0.25;
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 512, 1, 400, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    ASSERT_NE(0, r.tone2) << "the seed has to carry a second tone";
+    EXPECT_EQ(DSP_EARG, dsp_thd_noise(pwr.data(), 512, 1, 3, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    EXPECT_EQ(0, r.tone2);
+    EXPECT_EQ(0, r.nprod);
+    EXPECT_EQ(0.0, r.imd);
+    EXPECT_EQ(0.0, r.f2);
+    EXPECT_EQ(0.0, r.f2_hz);
+    EXPECT_EQ(0.0, r.amp2);
+}
+
 // NaNs must not suppress a segment's valid maximum, regardless of their position.
 TEST(Reduce, ANanBinDoesNotSuppressItsSegment) {
     dsp_bandmap m{};

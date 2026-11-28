@@ -233,6 +233,23 @@ static void fill_tone(int n, uint32_t stride, uint32_t skew, double fs, double f
     }
 }
 
+/* The same, for several lines at once: tones and products of known amplitude. */
+static void fill_lines(int n, uint32_t stride, uint32_t skew, double fs, const double *f,
+                       const double *amp, int nl)
+{
+    const double two_pi = 6.283185307179586476925286766559;
+    const uint32_t per   = per_chunk(stride);
+    const uint32_t first = cap_chunk_at(0U) + skew;
+    int i, j;
+    for (i = 0; i < n; i++) {
+        double v = 0.0;
+        for (j = 0; j < nl; j++) {
+            v += amp[j] * real_sin(two_pi * f[j] * (double)i / fs + 0.37 * (double)(j + 1));
+        }
+        cap_put(first, per, stride, i, v);
+    }
+}
+
 static const double *res_doubles(void)
 {
     return (const double *)(const void *)(dspn_host_base + RES_AT);
@@ -310,11 +327,83 @@ static void frame_case(const char *what, uint32_t stride, uint32_t skew)
     snprintf(name, sizeof name, "%s: and its amplitude is the amplitude sent in", what);
     ok(name, fabs(res[0] - amp) < 0.05 * amp, "amp=%.4f V wanted %.4f", res[0], amp);
 
+    /* A lone tone is not a pair: the second-tone state and its figures stay at zero. */
+    snprintf(name, sizeof name, "%s: one tone reports no second tone", what);
+    ok(name, res[2 * DSPN_RES_PEAKS + 11] == 0.0 && res[2 * DSPN_RES_PEAKS + 10] == 0.0 &&
+             res[2 * DSPN_RES_PEAKS + 12] == 0.0 && res[2 * DSPN_RES_PEAKS + 13] == 0.0,
+       "state=%.0f imd=%g f2=%g amp2=%g", res[2 * DSPN_RES_PEAKS + 11],
+       res[2 * DSPN_RES_PEAKS + 10], res[2 * DSPN_RES_PEAKS + 12], res[2 * DSPN_RES_PEAKS + 13]);
+
     seg_want = kwant / (m / (int)nseg);
     seg_got  = trace_argmax(nseg);
     snprintf(name, sizeof name, "%s: the trace peaks in the segment holding the tone", what);
     ok(name, seg_got >= seg_want - 1 && seg_got <= seg_want + 1,
        "segment %d wanted %d of %u", seg_got, seg_want, nseg);
+}
+
+/*
+ * Two tones and the six second- and third-order products they make, through the real entry
+ * point: the figure the wrapper stores is the analytic one, the state says so, and the second
+ * tone comes back in hertz. Tones sit on bins and the products are placed on bins too, so the
+ * only thing under test is the wrapper's hand-off of the library's figure.
+ */
+static void two_tone_case(const char *what, uint32_t stride, uint32_t skew)
+{
+    const int    n     = 2048;
+    const double fs    = 102400.0;
+    const uint32_t nseg = 256U;
+    const double binhz = fs / (double)n;                 /* 50 Hz */
+    /* bins 128 and 160; products at 32, 288, 96, 192, 416, 448 */
+    const double f[8]   = {6400.0, 8000.0, 1600.0, 14400.0, 4800.0, 9600.0, 20800.0, 22400.0};
+    const double amp[8] = {0.5, 0.5, 1.0e-3, 1.0e-3, 1.0e-3, 1.0e-3, 1.0e-3, 1.0e-3};
+    const double want   = 3.4641016151377544e-3;         /* sqrt(6) * 1e-3 / sqrt(0.5) */
+    char name[96];
+    int nsegs_needed, m;
+    int32_t st;
+    const dsp_plan *plan;
+    const double *res;
+
+    nsegs_needed = dsp_plan_segs(n, 1, DSP_FFT_RADIX2, (size_t)SEG_BYTES);
+    if (nsegs_needed <= 0 || (uint32_t)nsegs_needed > MAX_SEGS_HERE) { return; }
+    setup_frame(DSPN_MODE_INIT, n, (uint32_t)nsegs_needed, stride, skew, nseg, 0, binhz);
+    st = run_status();
+    snprintf(name, sizeof name, "%s: two-tone MODE_INIT builds the plan", what);
+    ok(name, st == 0, "status=%d @%u", st, params()->fail_at);
+    if (st != 0) { return; }
+    plan = (const dsp_plan *)(const void *)(dspn_host_base + PLAN_AT);
+    m = plan->m;
+
+    fill_lines(n, stride, skew, fs, f, amp, 8);
+    setup_frame(DSPN_MODE_RUN, n, (uint32_t)nsegs_needed, stride, skew, nseg, m, binhz);
+    st = run_status();
+    snprintf(name, sizeof name, "%s: two-tone MODE_RUN answers the trace length", what);
+    ok(name, st == (int32_t)nseg, "status=%d wanted %u @%u", st, nseg, params()->fail_at);
+    if (st != (int32_t)nseg) { return; }
+    res = res_doubles();
+
+    snprintf(name, sizeof name, "%s: a pair is state 2, a figure", what);
+    ok(name, res[2 * DSPN_RES_PEAKS + 11] == 2.0, "state=%.0f", res[2 * DSPN_RES_PEAKS + 11]);
+
+    snprintf(name, sizeof name, "%s: the intermodulation figure is the analytic one", what);
+    ok(name, fabs(res[2 * DSPN_RES_PEAKS + 10] - want) < 0.03 * want,
+       "imd=%.6g wanted %.6g", res[2 * DSPN_RES_PEAKS + 10], want);
+
+    /* Equal tones: whichever the plan took for the fundamental, the second is the other one. */
+    snprintf(name, sizeof name, "%s: the second tone is one of the pair, in hertz", what);
+    ok(name, fabs(res[2 * DSPN_RES_PEAKS + 12] - f[0]) < binhz ||
+             fabs(res[2 * DSPN_RES_PEAKS + 12] - f[1]) < binhz,
+       "f2=%.2f Hz wanted %.0f or %.0f", res[2 * DSPN_RES_PEAKS + 12], f[0], f[1]);
+
+    snprintf(name, sizeof name, "%s: and its amplitude is the amplitude sent in", what);
+    ok(name, fabs(res[2 * DSPN_RES_PEAKS + 13] - 0.5) < 0.025,
+       "amp2=%.4f wanted 0.5", res[2 * DSPN_RES_PEAKS + 13]);
+
+    /* Every scalar the figure rides with stays where it was. */
+    snprintf(name, sizeof name, "%s: the existing scalars did not move", what);
+    ok(name, res[2 * DSPN_RES_PEAKS + 0] > 0.5 && res[2 * DSPN_RES_PEAKS + 9] > (double)(m - 1) - 0.5 &&
+             res[2 * DSPN_RES_PEAKS + 9] < (double)m + 0.5 && res[2 * DSPN_RES_PEAKS + 4] == 1.0,
+       "npeaks=%.0f nbins=%.0f snr_ok=%.0f", res[2 * DSPN_RES_PEAKS + 0],
+       res[2 * DSPN_RES_PEAKS + 9], res[2 * DSPN_RES_PEAKS + 4]);
 }
 
 int main(void) {
@@ -437,10 +526,13 @@ int main(void) {
 
     /* Run complete frames for both supported capture element layouts. */
     frame_case("6500 element, 24 bytes", 24U, 4U);
+    two_tone_case("6500 element, 24 bytes", 24U, 4U);
     frame_case("7510 element, 20 bytes", 20U, 4U);
+    two_tone_case("7510 element, 20 bytes", 20U, 4U);
 
     /* Also exercise an aligned capture that fits a single payload. */
     frame_case("8-aligned record start", 24U, 0U);
+    two_tone_case("8-aligned record start", 24U, 0U);
 
     printf("%d check(s), %d failure(s)\n", checks, failures);
     free(arena);

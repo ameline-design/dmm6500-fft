@@ -30,6 +30,7 @@ built binary, and the Lua decoder against the same bytes. See fwmem-NATIVEC.md.
 import argparse
 import base64
 import os
+import re
 import sys
 
 B64_PIECE = 3072   # base64 characters per literal, a multiple of 4 so pieces concatenate
@@ -60,6 +61,40 @@ def lua_b64(data, var, piece=B64_PIECE):
         out.append("'%s'," % text[i:i + piece])
     out.append('})')
     return out
+
+
+def chunk_fit(image_len, bss_hi, link_path):
+    """(bytes the install needs, bytes of chunk it has) for this image.
+
+    nl.init lays the image, then the trampoline, then the params block into ONE code-buffer
+    chunk and refuses an install whose sum is larger, on the instrument, at the first launch
+    after a power cycle, with nothing compiled running. Build 9.59 grew the image from 31,504 to
+    34,288 bytes, 1,908 over, and every gate was green because none of them added this up. This
+    is the sum, taken the way nl.init takes it (tsp/native_link.tsp, "Derive the load layout"),
+    and tools/test_nl_reattach.lua takes it again over the module this writes.
+
+    The first element of a code buffer is 32-byte aligned, which is what the 34,676 bytes the
+    instrument reported for that image works out to: align32(align8(34316)) + 120 + 220.
+    """
+    with open(link_path) as fh:
+        link = fh.read()
+
+    def number(name):
+        m = re.search(r'^fftsa\.nl\.%s = (\d+)' % name, link, re.M)
+        if m is None:
+            sys.exit('no fftsa.nl.%s in %s' % (name, link_path))
+        return int(m.group(1))
+
+    m = re.search(r"^fftsa\.nl\._TRAMP = '([^']*)'", link, re.M)
+    if m is None:
+        sys.exit('no fftsa.nl._TRAMP literal in %s' % link_path)
+    tramp = len(re.sub(r'\\\d{3}', '.', m.group(1)))   # one byte per \ddd escape
+
+    def up(v, a):
+        return (v + a - 1) // a * a
+
+    span = max(up(bss_hi, 8), up(image_len, 8))
+    return (up(span, 32) + up(tramp, 8) + number('PARAM_WORDS') * 4), number('CHUNK_BYTES')
 
 
 def main():
@@ -108,6 +143,22 @@ def main():
 
     lines.extend(lua_b64(reloc_bytes, 'fftsa.nl._DSP_RELOC_B64'))
     lines.append('')
+    bss_hi = None
+    for line in passthrough:
+        m = re.match(r'fftsa\.nl\._DSP_RELOC_BSS_HI = (\d+)', line)
+        if m:
+            bss_hi = int(m.group(1))
+    if bss_hi is None:
+        sys.exit('no fftsa.nl._DSP_RELOC_BSS_HI in %s; check emit_reloc.py' % lua_path)
+    need, room = chunk_fit(len(image), bss_hi,
+                           os.path.join(os.path.dirname(os.path.abspath(args.out)),
+                                        'native_link.tsp'))
+    if need > room:
+        sys.exit('the image does not fit its chunk: image %d bytes + bss, trampoline and params '
+                 'need %d bytes of the %d-byte code chunk (%d over). The instrument would refuse '
+                 'to install it. Shrink it -- csrc/dsp.c DSP_PLAN_TIME marks the plan-time '
+                 'functions that can be compiled for size -- and nothing was written.'
+                 % (len(image), need, room, need - room))
     lines.extend(['-- Target ABI metadata from the linked ELF.', *passthrough])
     lines.append('')
 
@@ -118,7 +169,8 @@ def main():
     longest = max(len(x) for x in lines)
     blob = len(image) + len(reloc_bytes)
     print('%s' % args.out)
-    print('  image   %7d bytes' % len(image))
+    print('  image   %7d bytes, %d of the %d-byte code chunk used, %d spare'
+          % (len(image), need, room, room - need))
     print('  relocs  %7d bytes, %d entries' % (len(reloc_bytes), len(reloc_bytes) // 9))
     print('  module  %7d bytes, longest line %d  (%.2f characters a byte against %.2f '
           'for decimal escapes)'

@@ -714,6 +714,59 @@ int dsp_spectrum_run_src(dsp_plan *p, const dsp_src *src, int nsrc, double *mean
 /** @brief Maximum clip passes; stop earlier if no bins are removed. */
 #define DSP_THD_CLIPS 6
 
+/**
+ * @name Two-tone intermodulation
+ * With a second tone in the window ::dsp_thd_noise also reports intermodulation distortion.
+ * @{
+ */
+/**
+ * @brief Highest product order counted.
+ * Orders 2 and 3 are the products IEC 60268-3 difference-frequency distortion names (`f2-f1`,
+ * `2f1-f2`, `2f2-f1`) and the sidebands SMPTE and DIN distortion sum (`f2 +/- f1`,
+ * `f2 +/- 2*f1`), plus the sum products the same nonlinearity makes. Harmonics of either
+ * tone are not intermodulation and are never counted.
+ */
+#define DSP_IMD_ORDER 3
+
+/**
+ * @brief Most products one pair of tones makes up to ::DSP_IMD_ORDER.
+ * `m*f1 + n*f2` with `n >= 1`, `m != 0` and `|m| + n <= DSP_IMD_ORDER` -- the negative
+ * frequencies are the same lines -- is `DSP_IMD_ORDER * (DSP_IMD_ORDER - 1)` of them.
+ */
+#define DSP_IMD_MAXPROD (DSP_IMD_ORDER * (DSP_IMD_ORDER - 1))
+
+/**
+ * @brief Power a second tone must have, relative to the fundamental, to be a second tone (-30 dB).
+ * It also has to clear ::DSP_THD_MINRATIO over the noise, as the fundamental does. Below this
+ * a line is a spur, and a spur is not a stimulus. It admits the 1:1 of CCIF and the 4:1 of
+ * SMPTE and DIN with room to spare, and it sits above the first sidelobe of every window the
+ * app offers (Hann -31.5 dB, Kaiser beta 4 -30.0 dB) -- which are also kept out by position.
+ */
+#define DSP_IMD_MINREL 1.0e-3
+
+/**
+ * @brief Amplitude bound, as a multiple of `1/h`, on a harmonic the second-tone search rules out.
+ * Up to ::DSP_THD_HMAX a line inside the spectrum is a harmonic of the fundamental on position
+ * alone, as the THD figure counts it. Any other line is taken for the h'th harmonic only if it
+ * lands where one would and is no stronger than `DSP_IMD_ALIAS_AMP / h` of the fundamental's
+ * amplitude: a square wave's h'th harmonic is exactly `1/h`. Position alone is not enough out
+ * there. Both tones on whole kilohertz at a whole-kilohertz sample rate -- 19 and 20 kHz at
+ * 50 kS/s -- puts every folded harmonic on a whole kilohertz, and the 20th harmonic of 19 kHz on
+ * 20 kHz itself, so position alone would discard the second tone of the very test this
+ * exists for.
+ */
+#define DSP_IMD_ALIAS_AMP 2.0
+
+/**
+ * @brief Highest harmonic order the second-tone search rules out.
+ * ::DSP_THD_HMAX bounds the harmonic sum, but a second tone only has to stand 30 dB under the
+ * fundamental to count, and a square wave's 21st harmonic stands 26 dB under it. The bound is
+ * the order past which `DSP_IMD_ALIAS_AMP / h` falls below the weakest amplitude
+ * ::DSP_IMD_MINREL admits: `2 / sqrt(1e-3)` is 63.
+ */
+#define DSP_IMD_HARM 64
+/** @} */
+
 /** @brief Distortion and noise results with separate signal and bin counts for validity. */
 typedef struct {
     double thd;      /**< Harmonic distortion as a fraction, not a percent; valid when harmonics are present. */
@@ -728,6 +781,17 @@ typedef struct {
     int    nnoise;   /**< Bins that went into the noise figures: SAMPLED bins, so the
                           bandwidth @c snr_db is referenced to is `nnoise * stride`. */
     int    stride;   /**< Sample every stride-th bin; integrated noise scales by nnoise * stride. */
+    double f2;       /**< Second tone's position in bins, fractional; valid when @c tone2. */
+    double f2_hz;    /**< The same in hertz, or 0 where @p binhz was not supplied. */
+    double amp2;     /**< Second tone's amplitude in volts; valid when @c tone2. */
+    double imd;      /**< Intermodulation distortion as a fraction, not a percent: the root of the
+                          summed squares of the products over the root of the summed squares of the
+                          two tones. Valid when @c nprod is nonzero. */
+    int    tone2;    /**< Nonzero where a second tone stands in the window alongside the fundamental
+                          and is not a harmonic of it, or it of the second. Only ever set with
+                          @c signal. */
+    int    nprod;    /**< Intermodulation products inside the window that went into @c imd; 0
+                          where @c tone2 is set but no product fits the window. */
 } dsp_thdn;
 
 /**
@@ -735,6 +799,16 @@ typedef struct {
  * Use the strongest eligible local maximum as the fundamental. At each harmonic, keep
  * the largest bin near the prediction outside the preceding line's skirt. The noise
  * floor averages non-line bin power after clipping; S/N uses integrated noise.
+ *
+ * With a second tone present the intermodulation figure is filled in as well, from the
+ * products of order 2 to ::DSP_IMD_ORDER that fall inside `k0..k1` -- the window is the
+ * measurement bandwidth, as it is for the harmonics. The second tone is the strongest line
+ * that is a local maximum, lies outside the fundamental's main lobe, is not mains pickup,
+ * stands within ::DSP_IMD_MINREL of the fundamental and ::DSP_THD_MINRATIO over the noise, and
+ * is neither a harmonic of the fundamental nor has it as one -- harmonics that alias back from
+ * past Nyquist included, which a square wave makes in numbers, up to ::DSP_IMD_HARM. Two tones
+ * in a whole-number ratio are one tone and its overtone, and read as such. The harmonic and
+ * noise figures are the same with or without it.
  *
  * @param[in]  pwr   Power bins, as ::dsp_plan::pwr holds them.
  * @param      nbins Total bins in @p pwr.

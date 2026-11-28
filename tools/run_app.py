@@ -228,9 +228,10 @@ def main():
     # The line as the glass shows it, through the same two shims the display uses, so a
     # native path reporting nothing would read "---" here rather than silently.
     print('  thd line :', d.q(
-        'do local thd, snr, nf = fftsa.distortion() '
+        'do local thd, snr, nf, imd, st = fftsa.distortion() '
         'if thd ~= nil then thd = thd * 100 end '
-        'print(fftsa.sg_thd_text(thd, snr, nf, fftsa.plan_n(), fftsa.overrange)) end',
+        'if imd ~= nil then imd = imd * 100 end '
+        'print(fftsa.sg_thd_text(thd, snr, nf, fftsa.plan_n(), fftsa.overrange, imd, st)) end',
         timeout=60))
     # One frame, timed on the instrument's own clock, with the timer frozen so nothing
     # else is competing for the interpreter.

@@ -3674,6 +3674,165 @@ check('the drawn line takes its decimals from the committed plan', (function()
          and string.find(long, 'THD: 0.0160%', 1, true) == 1,
          string.format('[%s] / [%s] / [%s]', short, mid, long)
 end)())
+-- IMD, BESIDE THD AND NEVER IN PLACE OF IT.
+--
+-- With a pair in the span THD is still the harmonics of the louder tone, and still dashes when
+-- none of them fits the span -- which is exactly what a 19 + 20 kHz pair read over 10 Hz to
+-- 24 kHz does, the 2nd harmonic of either being past the top. IMD is the figure that case was
+-- missing, so it rides on the same line. And with no second tone the line must be what it
+-- always was, character for character: nothing downstream parses it, but a user reads it.
+check('with no second tone the line is character for character what it always was', (function()
+  local nan = 0 / 0
+  local cases = {
+    { 0.4237, 86.27, -102.34, 4096 }, { 0.4237, 86.27, -102.34, fftsa.sg_thd_n4 },
+    { 143.7, 12.04, -98.0, 16384 }, { nil, nil, nil }, { nil, nil, -110.23 },
+    { nil, 53.1, -80.2 }, { nan, nan, nan },
+  }
+  local bad, i = nil, nil
+  for i = 1, table.getn(cases) do
+    local a = cases[i]
+    local plain = fftsa.sg_thd_text(a[1], a[2], a[3], a[4])
+    -- State nil, state 0, and a stray figure that state 0 says is not there: one line.
+    if plain ~= fftsa.sg_thd_text(a[1], a[2], a[3], a[4], false, nil, nil)
+       or plain ~= fftsa.sg_thd_text(a[1], a[2], a[3], a[4], false, nil, 0)
+       or plain ~= fftsa.sg_thd_text(a[1], a[2], a[3], a[4], false, 0.05, 0) then
+      bad = i
+    end
+  end
+  return bad == nil, 'case ' .. tostring(bad)
+end)())
+check('a pair puts IMD between THD and S/N, in the decimals the record earns', (function()
+  local a4 = fftsa.sg_thd_text(0.0082, 78.9, -120.8, fftsa.sg_thd_n4, false, 0.0742, 2)
+  local a3 = fftsa.sg_thd_text(0.0082, 78.9, -120.8, fftsa.sg_thd_n3, false, 0.0742, 2)
+  local a2 = fftsa.sg_thd_text(0.0082, 78.9, -120.8, 4096, false, 0.0742, 2)
+  local big = fftsa.sg_thd_text(0.0082, 78.9, -120.8, 32768, false, 143.7, 2)
+  return a4 == 'THD: 0.0082%    IMD: 0.0742%    S/N: 78.9 dB    Noise Floor: -120.8 dBV'
+         and a3 == 'THD: 0.008%    IMD: 0.074%    S/N: 78.9 dB    Noise Floor: -120.8 dBV'
+         and a2 == 'THD: 0.01%    IMD: 0.07%    S/N: 78.9 dB    Noise Floor: -120.8 dBV'
+         and big == 'THD: 0.0082%    IMD: 144%    S/N: 78.9 dB    Noise Floor: -120.8 dBV',
+         string.format('[%s] / [%s] / [%s] / [%s]', a4, a3, a2, big)
+end)())
+-- The capture this was built from: 19 and 20 kHz at -6 dBV through a 32,768-point Kaiser 18,
+-- read over 10 Hz to 24 kHz. THD has no harmonic to read, and IMD is the 18 and 21 kHz products.
+check('the 19 + 20 kHz pair over 10 Hz to 24 kHz dashes THD and reads IMD', (function()
+  local t = fftsa.sg_thd_text(nil, 77.9, -120.3, 32768, false, 0.0721, 2)
+  return t == 'THD: ---    IMD: 0.0721%    S/N: 77.9 dB    Noise Floor: -120.3 dBV', t
+end)())
+check('a pair with no product in the span dashes IMD, beside whatever THD reads', (function()
+  local a = fftsa.sg_thd_text(0.0082, 78.9, -120.8, 32768, false, nil, 1)
+  local b = fftsa.sg_thd_text(nil, 78.9, -120.8, 32768, false, nil, 1)
+  -- A figure handed over with state 1 is not trusted: 0.0 would read as a perfect pair.
+  local c = fftsa.sg_thd_text(0.0082, 78.9, -120.8, 32768, false, 0.0, 1)
+  return a == 'THD: 0.0082%    IMD: ---    S/N: 78.9 dB    Noise Floor: -120.8 dBV'
+         and b == 'THD: ---    IMD: ---    S/N: 78.9 dB    Noise Floor: -120.8 dBV'
+         and c == a, string.format('[%s] / [%s]', a, b)
+end)())
+check('over-range and no-signal show no IMD, whatever state they are handed', (function()
+  local over = fftsa.sg_thd_text(0.42, 86.3, -102.3, 16384, true, 0.07, 2)
+  local nosig = fftsa.sg_thd_text(nil, nil, nil, 16384, false, 0.07, 2)
+  return over == 'THD: ---    S/N: ---    Noise Floor: --- dBV'
+         and nosig == 'THD: NoSig    S/N: NoSig    Noise Floor: --- dBV',
+         string.format('[%s] / [%s]', over, nosig)
+end)())
+check('an IMD that is not a number reads as dashes, not as a number', (function()
+  local nan = 0 / 0
+  local t = fftsa.sg_thd_text(0.0082, 78.9, -120.8, 32768, false, nan, 2)
+  return string.find(t, 'IMD: ---', 1, true) ~= nil and string.find(t, 'nan', 1, true) == nil,
+         t
+end)())
+-- The longest line there can be, a pair with every figure at the most digits, against the
+-- glass. The 51 characters of "THD: ---    S/N: 77.9 dB    Noise Floor: -120.3 dBV" measure 344
+-- pixels on the instrument's own capture, 6.7 a character, so a hundred characters is 670 of
+-- the 792 the line has before it runs off the screen.
+check('the longest line with IMD on it still fits the screen', (function()
+  local t = fftsa.sg_thd_text(99.9999, -120.5, -139.9, fftsa.sg_thd_n4, false, 99.9999, 2)
+  local u = fftsa.sg_thd_text(0.0082, 78.9, -120.8, fftsa.sg_thd_n4, false, 0.0742, 2)
+  return string.len(t) <= 100 and string.len(u) <= 100,
+         string.format('%d and %d characters', string.len(t), string.len(u))
+end)())
+-- And through the primitive that draws it, with the fractions the DSP hands over: IMD is
+-- scaled to a percentage on the way, as THD is.
+check('the drawn line carries IMD as a percentage, from the fractions the DSP returns', (function()
+  if fftsa.sg_thd == nil then return false, 'no THD object on the screen' end
+  local keepd, saven = fftsa.distortion, dsp.fft.samples
+  local sd, st, sf = dsp.dirty, dsp.dirty_tables, dsp.dirty_filter
+  local answer
+  fftsa.distortion = function() return answer.thd, answer.snr, answer.noise, answer.imd, answer.st end
+  local function draw(a)
+    answer = a
+    dsp.fft.samples = fftsa.sg_thd_n4
+    fftsa.sg_thd_last = nil
+    fftsa.sg_show_thd()
+    return OBJ[fftsa.sg_thd].text
+  end
+  local pair  = draw({ thd = 0.00016, snr = 90.0, noise = -100.0, imd = 0.00072, st = 2 })
+  local alone = draw({ thd = 0.00016, snr = 90.0, noise = -100.0, imd = nil, st = 0 })
+  local none  = draw({ thd = nil, snr = 77.9, noise = -120.3, imd = 0.000721, st = 2 })
+  local dash  = draw({ thd = 0.00016, snr = 90.0, noise = -100.0, imd = nil, st = 1 })
+  fftsa.distortion, dsp.fft.samples = keepd, saven
+  dsp.dirty, dsp.dirty_tables, dsp.dirty_filter = sd, st, sf
+  return pair == 'THD: 0.0160%    IMD: 0.0720%    S/N: 90.0 dB    Noise Floor: -100.0 dBV'
+         and alone == 'THD: 0.0160%    S/N: 90.0 dB    Noise Floor: -100.0 dBV'
+         and none == 'THD: ---    IMD: 0.0721%    S/N: 77.9 dB    Noise Floor: -120.3 dBV'
+         and dash == 'THD: 0.0160%    IMD: ---    S/N: 90.0 dB    Noise Floor: -100.0 dBV',
+         string.format('[%s] / [%s] / [%s] / [%s]', pair, alone, none, dash)
+end)())
+-- The DMM runs the compiled DSP it installed FIRST this power-on session, whichever build that
+-- was, so a newer app can be drawing from an older image whose results lack the figure the line
+-- would carry. Build 9.59 went onto an instrument that had not been power cycled since 9.58 and
+-- showed no IMD, with nothing on the glass to say why. The line says so, in the place the
+-- figure would have been -- and says nothing in every other case.
+check('an older DSP image is named on the line, and only on the compiled path', (function()
+  if fftsa.sg_thd == nil then return false, 'no THD object on the screen' end
+  local keepd, keepnl, keepf, saven = fftsa.distortion, fftsa.nl, fftsa.nl_frame, dsp.fft.samples
+  local keepn = fftsa.n
+  local sd, st, sf = dsp.dirty, dsp.dirty_tables, dsp.dirty_filter
+  fftsa.distortion = function() return 0.00016, 90.0, -100.0, nil, 0 end
+  local function draw(nlt, frame)
+    fftsa.nl, fftsa.nl_frame = nlt, frame
+    -- The compiled path reads the size of the completed transform from fftsa.n, the interpreted
+    -- one from the plan: both at the fourth decimal, so the five lines are comparable.
+    dsp.fft.samples, fftsa.n = fftsa.sg_thd_n4, fftsa.sg_thd_n4
+    fftsa.sg_thd_last = nil
+    fftsa.sg_show_thd()
+    return OBJ[fftsa.sg_thd].text
+  end
+  local plain  = 'THD: 0.0160%    S/N: 90.0 dB    Noise Floor: -100.0 dBV'
+  local old    = draw({ image_stale = true }, true)
+  local cur    = draw({ image_stale = false }, true)
+  local unset  = draw({}, true)
+  local nonl   = draw(nil, true)
+  local interp = draw({ image_stale = true }, false)
+  fftsa.distortion, fftsa.nl, fftsa.nl_frame, dsp.fft.samples = keepd, keepnl, keepf, saven
+  fftsa.n = keepn
+  dsp.dirty, dsp.dirty_tables, dsp.dirty_filter = sd, st, sf
+  return old == plain .. '    Old DSP image: power-cycle DMM'
+         and cur == plain and unset == plain and nonl == plain and interp == plain,
+         string.format('[%s] / [%s] / [%s] / [%s] / [%s]', old, cur, unset, nonl, interp)
+end)())
+-- And it still fits: the note is added to a line that may already carry IMD, and the line has
+-- 792 pixels at 6.7 a character before it runs off the screen.
+check('the note on the longest line still fits the screen', (function()
+  local keepnl, keepf = fftsa.nl, fftsa.nl_frame
+  fftsa.nl, fftsa.nl_frame = { image_stale = true }, true
+  local t = fftsa.sg_thd_text(99.9999, -120.5, -139.9, fftsa.sg_thd_n4, false, 99.9999, 2)
+            .. fftsa.sg_stale_note()
+  local u = fftsa.sg_thd_text(0.0082, 78.9, -120.8, fftsa.sg_thd_n4, false, 0.0742, 2)
+            .. fftsa.sg_stale_note()
+  fftsa.nl, fftsa.nl_frame = keepnl, keepf
+  return string.len(t) <= 116 and string.len(u) <= 116,
+         string.format('%d and %d characters', string.len(t), string.len(u))
+end)())
+-- The interpreted reference has no second-tone figure, and its fourth result is a frequency:
+-- it must never be mistaken for one.
+check('the interpreted path hands the line no IMD, and not its fundamental in the slot', (function()
+  local keep = dsp.distortion
+  dsp.distortion = function() return 0.00016, 90.0, -100.0, 6000.0 end
+  local thd, snr, ndb, imd, st = fftsa.distortion()
+  dsp.distortion = keep
+  return thd == 0.00016 and snr == 90.0 and ndb == -100.0 and imd == nil and st == 0,
+         string.format('imd=%s state=%s', tostring(imd), tostring(st))
+end)())
 -- Nothing to measure must not raise: thd_noise runs inside the tick, and the tick runs
 -- inside the frame.
 check('thd_noise is total against a missing or useless spectrum', (function()

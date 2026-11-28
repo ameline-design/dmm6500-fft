@@ -509,6 +509,16 @@ endif()
 #
 # The output is build-ppc/dsp_native.bin (flat binary, entry at offset 0), plus
 # dsp_native_reloc.lua. tools/embed_native.py turns both into tsp/native_code.tsp.
+#
+# SIZE BUDGET. The image, the trampoline and the params block all go into ONE 32,768-byte code
+# chunk (nl.CHUNK_BYTES), and the largest image that fits is 32,388 bytes. embed_native.py adds
+# it up the way nl.init does, prints what is spare, and refuses an image that does not fit;
+# tools/test_nl_reattach.lua takes the same sum over the shipped module. Build 9.61 is 31,816 bytes
+# (556 spare). Nothing else catches an overrun: build 9.59 was 34,288, every host and image gate
+# passed, and the instrument stopped at its first launch on "need 34676 bytes of a 32768-byte
+# chunk". Code that runs once per plan can be compiled for size with DSP_PLAN_TIME (dsp.c), which
+# is how dsp_layout_of went from 4,208 bytes to 1,670; the per-sample loops are not to be touched
+# without a measurement on the instrument.
 # ---------------------------------------------------------------------------
 option(DSP_DST_NATIVE "Build dsp_native.c for the DMM6500 instrument" OFF)
 if(DSP_DST_NATIVE)
