@@ -2926,6 +2926,63 @@ check('an Apply at 16384 on a DMM6500 1 V range drops the axis floor', (function
                        tostring(dbfloor), pinned, again, tostring(back), backpin)
 end)())
 
+-- THE PIXEL MAP BELONGS TO THE FLOOR IT WAS FITTED UNDER, so an Apply that moves the floor
+-- has to drop it.
+--
+-- The fast path is not told the axis; it learns it. It fits a line, pixel row against dB, to
+-- records the firmware itself drew, and writes every later point through that line. A floor of
+-- -140 in place of -120 puts the same plot height over 160 dB instead of 140, so a line
+-- fitted under the old floor lands each point 160/140 too far down the new axis: the error at
+-- level L is (20 - L) / 7 dB, 3.7 dB at -6 dBV and 12.9 dB at -70 dBV. Seen on the glass in
+-- the first 32768-point capture (tones about 3 dB low, the -70 dBV lines about 12 dB low,
+-- the peak table -- read from the numbers, not the pixels -- right), where the Apply that
+-- chose 32768 on the 1 V range was the Apply that moved the floor. A later change of span
+-- cured it only because that drops the map for its own reason.
+-- Nothing else would have noticed. The check of the map against the firmware's own point runs
+-- only in append mode, and the settle that follows a gesture compares the axis it reads back
+-- with the floor WE pinned, which by then is the new one. So apply() says so itself, as that
+-- settle does, through sg_pix_stale: an ENGAGED path is dropped, a searching one has written
+-- no pixels and is left alone.
+-- native_link is not one of this suite's modules, so as above the link is stubbed down to what
+-- sg_pix_stale uses.
+check('an Apply that moves the dB floor drops an engaged pixel path', (function()
+  local keepnl = fftsa.nl
+  local px = { state = 'on' }
+  local drops, why = 0, nil
+  fftsa.nl = { px = px, px_restart = function(w)
+    drops, why = drops + 1, w
+    px.state = 'idle'
+    return nil
+  end }
+  local save, r0, n0, m0 = fftsa.model_str, fftsa.range, fftsa.n, fftsa.sg_dbmin
+  local function apply_at(range, n, state)
+    fftsa.model_str, fftsa.range, fftsa.n = 'DMM6500', range, n
+    px.state, drops, why = state or 'on', 0, nil
+    fftsa.apply()
+    return drops, why, fftsa.sg_dbmin
+  end
+  local ok, a, b, c, d = pcall(function()
+    apply_at(10, 2048)                              -- a known start: the standard floor
+    local down, dwhy, dfloor = apply_at(1, 16384)   -- -120 -> -140
+    local same = apply_at(1, 16384)                 -- nothing moved, so nothing dropped
+    local up, uwhy, ufloor = apply_at(1, 2048)      -- -140 -> -120
+    local seeking = apply_at(1, 16384, 'seek')      -- moved again, under a SEARCH
+    return { down, dwhy, dfloor }, same, { up, uwhy, ufloor }, { seeking, px.state }
+  end)
+  fftsa.nl = keepnl
+  fftsa.model_str, fftsa.range, fftsa.n = save, r0, n0
+  fftsa.apply()                                     -- and back to what the rest of the file runs at
+  if not ok then return false, 'raised: ' .. tostring(a) end
+  return a[1] == 1 and a[3] == -140 and string.find(tostring(a[2]), 'floor', 1, true) ~= nil
+         and b == 0
+         and c[1] == 1 and c[3] == -120 and string.find(tostring(c[2]), 'floor', 1, true) ~= nil
+         and d[1] == 0 and d[2] == 'seek' and fftsa.sg_dbmin == m0,
+         string.format('-120 -> %s: %d drops (%s); again: %d; -> %s: %d drops (%s); '
+                       .. 'under a search: %d drops, state %s', tostring(a[3]), a[1],
+                       tostring(a[2]), b, tostring(c[3]), c[1], tostring(c[2]), d[1],
+                       tostring(d[2]))
+end)())
+
 -- ---------- over-range: a reading the selected range cannot represent ----------
 -- The digitizer answers 9.9e+37 past the range, and a few of those in a record make the
 -- spectrum an impulse: flat at the ceiling, every bin equal, the real tone buried under its

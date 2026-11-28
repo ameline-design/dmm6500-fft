@@ -3,7 +3,7 @@
 fftsa = fftsa or {}
 
 -- Match the archive manifest so on-device reports identify the installed build.
-fftsa.VERSION = '9.61'
+fftsa.VERSION = '9.62'
 
 -- Prefer native DSP. Install the Lua DSP interface only when firmware provides none.
 fftsa.dsp_native = (dsp ~= nil and dsp.version ~= nil and dsp.version >= 1)
@@ -360,7 +360,12 @@ function fftsa.apply()
   -- Use the requested span here; the stored graph limits are updated after commit.
   dsp.out.lowfreq  = fftsa.flo
   dsp.out.highfreq = fftsa.fhi
-  if fftsa.sg_dbmin_set(fftsa.range) then fftsa.sg_pin_y() end
+  -- A moved floor makes the pixel path's fitted dB-to-row line wrong for every point it draws
+  -- next (160/140 off between -120 and -140), and nothing else would notice: drop it first.
+  if fftsa.sg_dbmin_set(fftsa.range) then
+    fftsa.sg_pix_stale('the dB floor moved')
+    fftsa.sg_pin_y()
+  end
   fftsa.dsp_live()
   -- Set plan attributes before commit; frame attributes can be written later.
   fftsa.dsp_live_push()
