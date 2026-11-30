@@ -53,14 +53,6 @@ tone shows 48.83 Hz bins and 20 fps at 100 kS/s:
 The noise floor is a per-bin level and falls as the bins narrow. S/N compares the signal with
 integrated noise across the span, not with the per-bin floor.
 
-**The plot floor follows the instrument, input range, and sample count.** The default is −120 dBV.
-On the 1 V and 0.1 V ranges, it reaches −140 dBV on the DMM7510 and at 16,384 samples or more on
-the DMM6500. The axis, trace clamp, and peak table share the same floor.
-
-The THD figure carries **two decimals below 8,192 samples, three at 8,192 and four at 16,384**, gated
-on the sample count the transform actually committed rather than on the form's. Each doubling halves
-the bin width, so each digit is only offered on a record long enough to earn it.
-
 ## Choosing a window
 
 | | peak sidelobe | scalloping loss | -20 dB peak width | skirt swing |
