@@ -4,7 +4,7 @@ loadscript FFT_Spectrum
 -- $Tag: FFT, Spectrum, Digitize, Audio
 -- $Description: On-instrument FFT spectrum analyser: digitize mode + FFT with a live graph, top-6 peaks, and a touch options form (start/stop frequency, input range).
 -- $Version: 9.63
--- $Requires: 1.7.0
+-- $Requires: 1.7.16
 -- $Icon: fft_icon
 
 -- tsp/fft_core.tsp
