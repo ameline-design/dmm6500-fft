@@ -3,7 +3,7 @@
 fftsa = fftsa or {}
 
 -- Match the archive manifest so on-device reports identify the installed build.
-fftsa.VERSION = '9.62'
+fftsa.VERSION = '9.63'
 
 -- Prefer native DSP. Install the Lua DSP interface only when firmware provides none.
 fftsa.dsp_native = (dsp ~= nil and dsp.version ~= nil and dsp.version >= 1)

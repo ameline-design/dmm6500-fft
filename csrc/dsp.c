@@ -2056,6 +2056,28 @@ static int dsp_is_harmonic_of(const double f, const double fpow, const double p,
 }
 
 /*
+ * Is bin k inside the skirt of a harmonic of the line at fa or the one at fb -- one THD would
+ * count, 2nd to DSP_THD_HMAX and inside the spectrum? Only those: an aliased harmonic is left
+ * alone, because at 50 kS/s the 9th harmonic of 19 kHz folds onto 21 kHz, which is 2f2-f1 of the
+ * CCIF pair, and a folded harmonic that high is far too weak to stand for that product. Both
+ * tones in one loop and one call: a call per tone put two inlined copies in the image, 216 bytes
+ * of a code chunk that then had 172 to spare.
+ */
+static int dsp_on_harmonic(const int k, const double fa, const double fb, const int nbins,
+                           const int skirt) {
+    int h, t;
+    for (h = 2; h <= DSP_THD_HMAX; h++) {
+        for (t = 0; t < 2; t++) {
+            const double c = (double)h * (t == 0 ? fa : fb);
+            const double d = (double)k - c;
+            if (c <= (double)nbins && d <= (double)skirt && -d <= (double)skirt)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+/*
  * A second tone, and the intermodulation it makes with the fundamental.
  *
  * Called only once the fundamental has cleared DSP_THD_MINRATIO over the noise, with the
@@ -2067,9 +2089,13 @@ static int dsp_is_harmonic_of(const double f, const double fpow, const double p,
  * nominal frequencies. One that falls outside the window is not counted whatever aliased
  * copy of it may be inside: the window is the measurement bandwidth, and past Nyquist a
  * product and a genuine line are the same line. A product is read the way a harmonic is --
- * the strongest bin within DSP_THD_HALFW of where it should be -- and skipped when that bin
- * is inside the skirt of a line already counted, so a product that coincides with a tone,
- * with another product or with the tone's own leakage is not counted twice.
+ * the strongest bin within DSP_THD_HALFW of where it should be -- and then:
+ *
+ *  - inside the skirt of either tone, it cannot be told from that tone's leakage at this record
+ *    length, and there is NO figure (the display shows dashes). Leaving it out instead would
+ *    report the rest as the whole: a 19.0 + 19.2 kHz pair at 1024 points read 0.006% for 0.066%.
+ *  - inside the skirt of a product already counted, it is that line, and is not counted twice.
+ *  - on a harmonic of either tone (dsp_on_harmonic), it is not counted: harmonics are THD's.
  */
 static void dsp_imd_measure(const dsp_vec *pwr, const int nbins, const int k0, const int k1,
                             const double binhz, const int mains, const dsp_interp *ip,
@@ -2161,7 +2187,10 @@ static void dsp_imd_measure(const dsp_vec *pwr, const int nbins, const int k0, c
                     break;
                 }
             }
-            if (clash)
+            /* line[0] and line[1] are the tones: no figure rather than a partial one. */
+            if (clash && i < 2)
+                return;
+            if (clash || dsp_on_harmonic(bk, fb, fb2, nbins, skirt))
                 continue;
             {
                 const double hv = dsp_line_amp(ip, pwr, bk, nbins, bp, NULL);

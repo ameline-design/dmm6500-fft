@@ -4053,8 +4053,10 @@ TEST(Imd, ADirectSpectrumGivesTheExpectedFigure) {
     EXPECT_NEAR(260.0, r.f2_hz, 1e-9);
 }
 
-TEST(Imd, AProductOnAnotherProductIsCountedOnce) {
-    // f1 = 100, f2 = 150: f2-f1 and 2f1-f2 are both 50, and 2f2-f1 is 200, the second harmonic.
+TEST(Imd, AProductOnAnotherProductIsCountedOnceAndOneOnAHarmonicNotAtAll) {
+    // f1 = 100, f2 = 150: f2-f1 and 2f1-f2 are both 50, one line, counted once. 2f2-f1 is 200 and
+    // f1+2f2 is 400, the second and fourth harmonics of f1: harmonics are THD's and never IMD's,
+    // even where a product lands on one. That leaves 50, 250 (f1+f2) and 350 (2f1+f2).
     std::vector<dsp_real> pwr(1024, (dsp_real)1e-14);
     pwr[100] = (dsp_real)1.0;
     pwr[150] = (dsp_real)1.0;
@@ -4066,29 +4068,109 @@ TEST(Imd, AProductOnAnotherProductIsCountedOnce) {
     dsp_thdn r{};
     ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
     ASSERT_NE(0, r.tone2);
-    EXPECT_EQ(5, r.nprod) << "the line at 50 is two products and one line";
-    EXPECT_NEAR(std::sqrt(5.0) * 1e-3 / std::sqrt(2.0), r.imd, 1e-6);
+    EXPECT_EQ(3, r.nprod) << "50 is two products and one line; 200 and 400 are harmonics";
+    EXPECT_NEAR(std::sqrt(3.0) * 1e-3 / std::sqrt(2.0), r.imd, 1e-6);
 }
 
-TEST(Imd, AProductInsideATonesSkirtIsNotCounted) {
+TEST(Imd, AProductInsideATonesSkirtLeavesNoFigure) {
     // Tones at 100 and 203: just over a ratio of two, which the harmonic radius lets through as a
     // pair. f2-f1 is then 103, three bins from f1, inside its skirt, where a line cannot be told
-    // from the tone's own leakage. Planting a loud one there must not move the figure.
+    // from the tone's own leakage. That product cannot be measured and the others are not the
+    // whole figure, so there is none, loud line there or not: the display shows dashes.
     std::vector<dsp_real> pwr(1024, (dsp_real)1e-14);
     pwr[100] = (dsp_real)1.0;
     pwr[203] = (dsp_real)1.0;
     pwr[303] = (dsp_real)(1e-3 * 1e-3);   // f1+f2; 2f2-f1 is 306, three bins on, and is the same line
-    dsp_thdn clean{};
-    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &clean));
-    ASSERT_NE(0, clean.tone2);
-    pwr[103] = (dsp_real)(1e-2 * 1e-2);
-    dsp_thdn loud{};
-    ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &loud));
-    ASSERT_NE(0, loud.tone2);
-    EXPECT_EQ(clean.nprod, loud.nprod) << "a line inside the tone's skirt was counted";
-    EXPECT_EQ(clean.imd, loud.imd);
-    EXPECT_NEAR(1e-3 / std::sqrt(2.0), loud.imd, 1e-3 * loud.imd)
-        << "the one line that is a product, and the floor of the bins that are not";
+    for (int loud = 0; loud < 2; loud++) {
+        if (loud)
+            pwr[103] = (dsp_real)(1e-2 * 1e-2);
+        dsp_thdn r{};
+        ASSERT_EQ(DSP_OK, dsp_thd_noise(pwr.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+        ASSERT_NE(0, r.tone2) << "loud=" << loud;
+        EXPECT_EQ(0, r.nprod) << "loud=" << loud << ": a figure without the product at 103";
+        EXPECT_EQ(0.0, r.imd) << "loud=" << loud;
+    }
+    // Clear of the skirt the figure comes back: tones at 100 and 210 put f2-f1 at 110.
+    std::vector<dsp_real> far(1024, (dsp_real)1e-14);
+    far[100] = (dsp_real)1.0;
+    far[210] = (dsp_real)1.0;
+    far[110] = (dsp_real)(1e-3 * 1e-3);
+    dsp_thdn r{};
+    ASSERT_EQ(DSP_OK, dsp_thd_noise(far.data(), 1024, 1, 1000, 0, 0.0, DSP_THD_MAINS_BOTH, nullptr, &r));
+    ASSERT_NE(0, r.tone2);
+    EXPECT_EQ(6, r.nprod);
+    EXPECT_NEAR(1e-3 / std::sqrt(2.0), r.imd, 1e-3 * r.imd);
+}
+
+TEST(Imd, TonesTooCloseForTheRecordLeaveNoFigureNotAPartialOne) {
+    // The app's default record, 1024 points of Hann at 100 kS/s, and 10.0 + 10.4 kHz: 4.1 bins
+    // apart, so each third-order product sits 4.1 bins outside a tone, and the strongest bin
+    // within two of it is that tone's skirt. Dropping those two left the weak second-order and
+    // sum lines to stand for the whole, 0.028% for 0.20%: now there is no figure (dashes). At
+    // 8192 points the pair is 33 bins apart and reads the analytic figure.
+    const double fs = 100000.0;
+    for (int n : {1024, 8192}) {
+        Plan p(n, DSP_WINDOW_HANN, 0.0);
+        ASSERT_EQ(DSP_OK, p.rc()) << n;
+        const double bhz = fs / n;
+        const double f1 = 10000.0 / bhz, f2 = 10400.0 / bhz, a = 0.5;
+        const double d3 = a * std::pow(10.0, -54.0 / 20.0), d2 = a * std::pow(10.0, -74.0 / 20.0);
+        const std::vector<ToneLine> lines = {
+            {f1, a, 0.3},           {f2, a, 1.1},           {2 * f1 - f2, d3, 0.4},
+            {2 * f2 - f1, d3, 1.3}, {f2 - f1, d2, 2.2},     {f1 + f2, d2, 0.7},
+            {2 * f1 + f2, d3, 1.9}, {f1 + 2 * f2, d3, 2.6}};
+        const dsp_thdn r = MeasureImd(p, lines, n / 2 - 3, 1, 4e-6);
+        ASSERT_NE(0, r.tone2) << n;
+        if (n == 1024) {
+            EXPECT_EQ(0, r.nprod) << "a partial figure, " << r.imd;
+            EXPECT_EQ(0.0, r.imd);
+        } else {
+            const double want = ExpectedImd({d3, d3, d2, d2, d3, d3}, a, a);
+            EXPECT_EQ(6, r.nprod);
+            EXPECT_NEAR(want, r.imd, 0.03 * want) << "imd=" << r.imd << " wanted " << want;
+        }
+    }
+}
+
+TEST(Imd, AProductOnAFoldedHarmonicIsStillAProduct) {
+    // CCIF, 19 + 20 kHz at 50 kS/s: 2f2-f1 is 21 kHz, where the 9th harmonic of 19 kHz (171 kHz)
+    // folds back. Only the harmonics THD counts are left out of IMD, so 18, 21 and 1 kHz all count;
+    // the sums (39, 58, 59 kHz) are past Nyquist and fold to 11, 8 and 9 kHz, and do not.
+    const int n = 8192;
+    const double bhz = 50000.0 / n;
+    const double f1 = 19000.0 / bhz, f2 = 20000.0 / bhz;
+    const std::vector<ToneLine> lines = {
+        {f1, 0.5, 0.3},              {f2, 0.5, 1.1},           {f2 - f1, 2e-4, 0.4},
+        {2 * f1 - f2, 3e-4, 1.4},    {2 * f2 - f1, 2.5e-4, 2.2}, {f1 + f2, 1e-4, 0.1},
+        {2 * f1 + f2, 1e-4, 0.7},    {f1 + 2 * f2, 1e-4, 1.9}};
+    for (const WinCfg &c : {WinCfg{DSP_WINDOW_HANN, 0.0}, WinCfg{DSP_WINDOW_KAISER, 18.0}}) {
+        Plan p(n, c.kind, c.beta);
+        ASSERT_EQ(DSP_OK, p.rc()) << c.label();
+        const dsp_thdn r = MeasureImd(p, lines, (int)(24000.0 / bhz), 1, 4e-6);
+        ASSERT_NE(0, r.tone2) << c.label();
+        EXPECT_EQ(3, r.nprod) << c.label();
+        const double want = ExpectedImd({2e-4, 3e-4, 2.5e-4}, 0.5, 0.5);
+        EXPECT_NEAR(want, r.imd, 0.02 * want) << c.label() << " imd=" << r.imd;
+    }
+}
+
+TEST(Imd, AHarmonicIsNotIntermodulation) {
+    // 2 kHz + 3 kHz at 50 kS/s, 8192 points: 2f2-f1 is 4 kHz, the second harmonic of the 2 kHz
+    // tone, and f1+2f2 is 8 kHz, its fourth. With no intermodulation at all and only that tone's
+    // second harmonic at -60 dB, IMD read 0.071%, all of it the harmonic. Whichever tone is the
+    // louder -- the 2 kHz one is the second tone when it is 6 dB down -- that line stays THD's.
+    Plan p(8192, DSP_WINDOW_HANN, 0.0);
+    ASSERT_EQ(DSP_OK, p.rc());
+    const double bhz = 50000.0 / 8192.0;
+    const double f1 = 2000.0 / bhz, f2 = 3000.0 / bhz;
+    for (int weak = 0; weak < 2; weak++) {
+        const double a1 = weak ? 0.25 : 0.5;
+        const std::vector<ToneLine> lines = {{f1, a1, 0.3}, {f2, 0.5, 1.1}, {2 * f1, a1 * 1e-3, 0.9}};
+        const dsp_thdn r = MeasureImd(p, lines, (int)(24000.0 / bhz), 1, 4e-6);
+        ASSERT_NE(0, r.tone2) << "weak=" << weak;
+        EXPECT_GT(r.nprod, 0) << "weak=" << weak;
+        EXPECT_LT(r.imd, 1e-5) << "weak=" << weak << ": the 4 kHz harmonic was counted as IMD";
+    }
 }
 
 TEST(Imd, MainsPickupIsNotASecondToneUnlessAskedToBe) {

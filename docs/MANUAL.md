@@ -101,8 +101,9 @@ THD: ---    IMD: 0.0658%    S/N: 78.9 dB    Noise Floor: -122.3 dBV
 second- and third-order intermodulation products over the root-sum-square of the two tones. For
 tones at f1 and f2 the products are `f2−f1`, `f1+f2`, `2f1−f2`, `2f2−f1`, `2f1+f2` and `f1+2f2`.
 Each is read the way a harmonic is, with the sub-bin estimator, in the strongest bin within two
-bins of where it belongs. Harmonics of either tone are not intermodulation and are never counted.
-For two equal tones and one product at each third-order frequency, IMD is the product level over
+bins of where it belongs. Harmonics of either tone are not intermodulation and are never counted,
+even where a product lands on one: for tones at 2 and 3 kHz, `2f2−f1` is 4 kHz, the second harmonic
+of the lower tone, and that line stays with THD. For two equal tones and one product at each third-order frequency, IMD is the product level over
 the tone level: −80 dBc reads 0.01%, and `20 log10(IMD / 100)` gives the figure in dB. The digits
 follow the sample count exactly as THD's do.
 
@@ -113,13 +114,23 @@ two tones in a whole-number ratio, which are one tone and its overtone, read as 
 admits the 1:1 pairs of CCIF and ITU-R twin-tone tests and the 4:1 of SMPTE and DIN. Harmonics
 that have aliased back from past Nyquist are recognised, so a square wave does not read as a pair;
 a harmonic that high has to be weak (no more than 2/h of the fundamental) to be taken for one,
-which is what keeps a 20 kHz tone from being the 20th harmonic of a 19 kHz tone at 50 kS/s.
+which is what keeps a 20 kHz tone from being the 20th harmonic of a 19 kHz tone at 50 kS/s. The
+same rule has a cost: a second tone that sits exactly where a low harmonic of the first folds back
+is taken for that harmonic, and the pair reads as one tone. At 50 kS/s the second harmonic of
+17 kHz, at 34 kHz, folds onto 16 kHz, so an equal-level 16 + 17 kHz pair shows no IMD, and the
+weaker the second tone the more such places there are: 12 kHz beside 19 kHz at 4:1 is another. So
+is 20 kHz beside 19 kHz: the 20th harmonic of 19 kHz folds onto 20 kHz at 50, 100 and 200 kS/s
+alike, so a CCIF pair reads as a pair only while the 20 kHz tone is less than 20 dB down (2/20).
+Moving either tone by a few hundred hertz always separates the two. A stop that changes the sample
+rate helps only if it moves the fold: for 16 + 17 kHz any stop above 25 kHz does, but for 19 and
+20 kHz only a stop above 100 kHz (500 kS/s or more) does.
 
 **The span is the measurement bandwidth.** Only products inside the plotted span count. The pair
 above over 15–24 kHz counts the 18.8 kHz and 19.4 kHz third-order lines. A product past the top of
 the span is not counted, even when it folds back into the span at some other frequency; the next
-section reads one pair over three spans. `IMD: ---` means a second tone is present and no product
-falls inside the span.
+section reads one pair over three spans. `IMD: ---` means a second tone is present but there is no
+figure: no product falls inside the span, or one inside it lies so close to a tone that this record
+length cannot tell the two apart (see the window, below). A figure is never shown without it.
 
 **THD can read `---` beside an IMD figure.** THD is the harmonics of the louder tone, and for a
 19 kHz tone the second is at 38 kHz, outside a 24 kHz span. Widen the span past the harmonics if
@@ -141,7 +152,11 @@ and β=6 are poor choices for IMD**: on a perfect pair at 2,048 samples they rea
 The spacing of the tones matters as much as the record length, in bins. For the same clean pair,
 Hann reads −63 dB at 10 bins apart, −85 dB at 20, −105 dB at 40 and −124 dB at 80;
 Blackman-Harris reads −94 dB at 10 bins and −120 dB at 20; Kaiser β=18 stays at the arithmetic
-floor from 8 bins. A reading near these figures is the window, not the signal.
+floor from 8 bins. A reading near these figures is the window, not the signal. Closer still there
+is no figure at all: when the strongest bin near a product is inside a tone's own main lobe, that
+product cannot be measured, and the line shows `IMD: ---` rather than the rest passed off as the
+whole. At the default 1,024 samples and 100 kS/s, 10.0 + 10.4 kHz is 4.1 bins apart and shows
+dashes; at 8,192 samples the same pair is 33 bins apart and reads its figure.
 
 **S/N** compares the fundamental with **integrated** noise across the plotted span, excluding the
 signal and its harmonics. At the same bandwidth, doubling the sample count ideally lowers
