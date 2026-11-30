@@ -13,7 +13,9 @@ The display reports **0.0082% THD**, **78.9 dB S/N**, and a **−120.8 dBV** noi
 
 The [Manual](https://github.com/ameline-design/dmm6500-fft/blob/main/docs/MANUAL.md) is the user manual. Start there to operate it; read on for how it works. 
 
-The [application](https://github.com/ameline-design/dmm6500-fft/blob/main/FFT_Spectrum.tspa) (download a copy to a usb key and load it on the dmm6500) is at `https://github.com/ameline-design/dmm6500-fft/blob/main/FFT_Spectrum.tspa`
+To run the [TSP application](https://ameline-design.github.io/dmm6500-fft/FFT_Spectrum.tspa) (click on this link to download - copy it to a usb key and load it on the dmm6500). 
+
+The [Github Page](https://github.com/ameline-design/dmm6500-fft) for this project is at this link. 
 
 ## The F indicator, and what to do if it does not appear
 
