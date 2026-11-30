@@ -11,9 +11,9 @@ The 6 kHz tone sits at **0.0 dBV**. The peak table resolves the second harmonic 
 sixth at **36 kHz** (−96.0 dBV). The separate 60.1 Hz peak is not a harmonic of the test tone.
 The display reports **0.0082% THD**, **78.9 dB S/N**, and a **−120.8 dBV** noise floor.
 
-`github.com/ameline-design/dmm6500-fft/docs/MANUAL.md` is the user manual. Start there to operate it; read on for how it works. 
+[Manual](https://github.com/ameline-design/dmm6500-fft/docs/MANUAL.md) is the user manual. Start there to operate it; read on for how it works. 
 
-The application (download a copy to a usb key and load it on the dmm6500) is at `github.com/ameline-design/dmm6500-fft/FFT_Spectrum.tspa`
+The [application](https://github.com/ameline-design/dmm6500-fft/FFT_Spectrum.tspa)(download a copy to a usb key and load it on the dmm6500) is at `https://github.com/ameline-design/dmm6500-fft/FFT_Spectrum.tspa`
 
 ## The F indicator, and what to do if it does not appear
 
