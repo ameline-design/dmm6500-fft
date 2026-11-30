@@ -17,29 +17,6 @@ To run the [TSP application](https://ameline-design.github.io/dmm6500-fft/FFT_Sp
 
 The [Github Page](https://github.com/ameline-design/dmm6500-fft) for this project is at this link. 
 
-## The F indicator, and what to do if it does not appear
-
-The bottom line of the spectrum screen begins with **`F`** once the app is drawing by its fast
-path — writing pixel records straight into the firmware's graph ring instead of appending
-readings one at a time. That roughly doubles the frame rate. It appears within about three
-seconds of launch and then stays up; `F2`, `F3` and so on count the times it has had to
-re-acquire, which a span or sample-count change will do.
-
-**If no `F` appears within five seconds of starting the app**, the fast path has not found what
-it needs on your instrument and the app is running on the slower append path — correct, just
-about half the rate. Please help us fix it: go to **Options → About**, page through all four
-pages, photograph each, and post them to the
-EEVblog thread [TSP and Lua scripts for modern Keithley DMMs, SMUs etc](https://www.eevblog.com/forum/testgear/tsp-and-lua-scripts-for-modern-keithley-dmms-smus-etc/).
-Those pages carry the addresses the app looked at and the reason it stopped, which is what
-makes the difference diagnosable without the instrument in front of us. Say which model and
-firmware version you are on — the About page's first line has both.
-
-**If the Options key is slow to respond, something is talking to the instrument.** Front-panel
-keys are dispatched by the display task, and a LAN or USB session — a script, a probe, anything
-holding the control socket — stops that dispatch while it is connected, so presses queue instead
-of landing. Close the session and the key is immediate again. On its own the app stays
-responsive at every sample count.
-
 ## What it does
 
 - **Digitizes** up to 1 MS/s, with selectable 1,024 to 32,768 samples per frame (default 2,048).
@@ -68,7 +45,7 @@ responsive at every sample count.
   through the same function the form uses.  The cog beside the padlock opens Options.
 
 More samples give finer bins without reducing bandwidth: 16,384 samples at 100 kS/s give
-6.10 Hz spacing. Larger sizes cost update rate. `docs/PERFORMANCE.md` has every size measured.
+6.10 Hz spacing. Larger sizes cost update rate.
 
 At 2,048 samples the app trades frequency resolution for faster updates. This view of a 6 kHz
 tone shows 48.83 Hz bins and 20 fps at 100 kS/s:
@@ -106,7 +83,7 @@ the nearer of the two sits 1.5 bins away — so the figure is how far the window
 those two offsets, and it is what makes a tone at exactly 25 kHz look sharper than the same tone at
 24 kHz. Hann swings 50 dB, because its transform nulls at 2 bins exactly. Kaiser at β=15 or 18 cuts
 that to 5 dB and doubles the peak width; β=6 is the other extreme at 22 dB, its main lobe ending at
-2.16 bins. `docs/MANUAL.md` explains the effect for an operator.
+2.16 bins. The manual explains the effect for an operator.
 
 **The peak estimate is exact for every window, in the middle of the spectrum.** `fft_init` samples
 the window's own transform into a 61-point table, inverts the offset-to-ratio curve from it, and reads
@@ -115,6 +92,32 @@ rather than fitted to one and approximated for the rest. Worst case over 83 sub-
 nine settings: **4.0e-6 bins of frequency error and 0.0035 dB of amplitude error**, both at Kaiser
 β=4. 
 
+**If the Options key is slow to respond, something may be talking to the instrument.** Front-panel
+keys are dispatched by the display task, and a LAN or USB session — a script, a probe, anything
+holding the control socket — stops that dispatch while it is connected, so presses queue instead
+of landing. Close the session and the key is immediate again. On its own the app stays
+responsive at every sample count. It can also be slow to respond to the Options Key at larger FFT sizes.
+
 ## Licence
 
-MIT. See `LICENSE`.
+**MIT.**
+
+**Copyright (c) 2026 Ian Ameline**
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
